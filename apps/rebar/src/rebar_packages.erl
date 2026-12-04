@@ -91,7 +91,9 @@ get_package(Dep, Vsn, Hash, Repos, Table, State) ->
             PackagesWithProperHash = lists:filter(
                 fun(#package{key = {_Dep, _Vsn, Repo}, outer_checksum = PkgChecksum}) ->
                     if (PkgChecksum =/= Hash) andalso (Hash =/= '_') ->
-                        ?WARN("Checksum mismatch for package ~ts-~ts from repo ~ts", [Dep, Vsn, Repo]),
+                        %% Vsn may be a parsed version, which ~ts can't print
+                        ?WARN("Checksum mismatch for package ~ts-~ts from repo ~ts",
+                              [Dep, rebar_semver:format(Parsed), Repo]),
                         false;
                     true ->
                         true
