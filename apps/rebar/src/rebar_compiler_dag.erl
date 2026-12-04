@@ -2,12 +2,14 @@
 %%% of all top-level applications by the various compiler plugins.
 -module(rebar_compiler_dag).
 -export([init/4, status/4, maybe_store/5, terminate/1]).
--export([prune/5, populate_sources/5, populate_deps/3, propagate_stamps/1,
+-export([prune/5, populate_sources/5, populate_sources/6,
+         sources_with_updated_deps/3, populate_deps/3, propagate_stamps/1,
          compile_order/4, store_artifact/4]).
 
 -include("rebar.hrl").
 
--define(DAG_VSN, 4).
+%% Rebuild caches written before nested header edges were refreshed.
+-define(DAG_VSN, 5).
 -define(DAG_ROOT, "source").
 -define(DAG_EXT, ".dag").
 
@@ -169,37 +171,52 @@ in_edges(V1, V2, [_|T]) -> in_edges(V1, V2, T).
 %% but still returned by the compiler module) that are related
 %% to them.
 populate_sources(G, Compiler, InDirs, Sources, DepOpts) ->
+    populate_sources(G, Compiler, InDirs, Sources, DepOpts, sets:new()).
+
+populate_sources(G, Compiler, InDirs, Sources, DepOpts, Changed) ->
     Pool = rebar_parallel:pool(fun erlang:apply/2, [],
                                fun(Res, _) -> {ok, Res} end, []),
-    populate_sources(G, Compiler, InDirs, Sources, DepOpts, Pool).
+    populate_sources(G, Compiler, InDirs, Sources, DepOpts, Changed, Pool).
 
-populate_sources(G, _Compiler, InDirs, [], _DepOpts, Pool) ->
+populate_sources(G, _Compiler, InDirs, [], _DepOpts, _Changed, Pool) ->
     finalise_populate_sources(G, InDirs, Pool);
-populate_sources(G, Compiler, InDirs, [Source|Erls], DepOpts, Pool) ->
+populate_sources(G, Compiler, InDirs, [Source|Erls], DepOpts, Changed, Pool) ->
+    LastModified = filelib:last_modified(Source),
     case digraph:vertex(G, Source) of
+        {_, _} when LastModified =:= 0 ->
+            %% The File doesn't exist anymore, delete it from the graph.
+            digraph:del_vertex(G, Source),
+            mark_dirty(G);
         {_, LastUpdated} ->
-            case filelib:last_modified(Source) of
-                0 ->
-                    %% The File doesn't exist anymore, delete
-                    %% from the graph.
-                    digraph:del_vertex(G, Source),
-                    mark_dirty(G),
-                    populate_sources(G, Compiler, InDirs, Erls, DepOpts, Pool);
-                LastModified when LastUpdated < LastModified ->
+            NeedsScan = LastUpdated < LastModified orelse
+                        sets:is_element(Source, Changed),
+            case NeedsScan of
+                true ->
                     digraph:add_vertex(G, Source, LastModified),
                     Work = fun() -> {old, prepopulate_deps(Compiler, InDirs, Source, DepOpts)} end,
-                    rebar_parallel:pool_task_async(Pool, Work),
-                    populate_sources(G, Compiler, InDirs, Erls, DepOpts, Pool);
-                _ -> % unchanged
-                    populate_sources(G, Compiler, InDirs, Erls, DepOpts, Pool)
+                    rebar_parallel:pool_task_async(Pool, Work);
+                false ->
+                    ok
             end;
         false ->
-            LastModified = filelib:last_modified(Source),
             digraph:add_vertex(G, Source, LastModified),
             Work = fun() -> {new, prepopulate_deps(Compiler, InDirs, Source, DepOpts)} end,
-            rebar_parallel:pool_task_async(Pool, Work),
-            populate_sources(G, Compiler, InDirs, Erls, DepOpts, Pool)
-    end.
+            rebar_parallel:pool_task_async(Pool, Work)
+    end,
+    populate_sources(G, Compiler, InDirs, Erls, DepOpts, Changed, Pool).
+
+%% A changed header may introduce or remove includes. Re-scan its users before
+%% refreshing dependency stamps so unchanged sources get the updated edges.
+sources_with_updated_deps(G, SrcExt, ArtifactExts) ->
+    IgnoredExts = [SrcExt | ArtifactExts],
+    sets:from_list([Source
+                    || File <- digraph:vertices(G),
+                       not lists:member(filename:extension(File), IgnoredExts),
+                       {_, LastUpdated} <- [digraph:vertex(G, File)],
+                       is_tuple(LastUpdated),
+                       element(1, LastUpdated) =/= artifact,
+                       filelib:last_modified(File) > LastUpdated,
+                       Source <- digraph:in_neighbours(G, File)]).
 
 %% @doc Scan all files in the digraph that are seen as dependencies, but are
 %% neither source files nor artifacts (i.e. header files that don't produce
