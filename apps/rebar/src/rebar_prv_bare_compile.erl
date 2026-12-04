@@ -32,11 +32,11 @@ init(State) ->
             {desc, ""},
             {opts, [
                 {paths, $p, "paths", string,
-                 "Wildcard paths of ebin directories to add to code path, "
-                 "separated by a colon"},
+                 "Wildcard paths of ebin directories to add to the code path, "
+                 "separated by spaces (see --separator)."},
                 {separator, $s, "separator", string,
-                 "In case of multiple return paths, the separator character "
-                 "to use to join them."},
+                 "Separator character(s) used to split the --paths value. "
+                 "Defaults to a space."},
                 {outdir, $o, "outdir", string,
                  "Path where build artifacts are located. Defaults to the "
                  "current directory."}
