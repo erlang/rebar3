@@ -16,7 +16,8 @@
 
 all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
           badindexchk, badhash_cache, bad_to_good, good_disconnect,
-          bad_disconnect, pkgs_provider, find_highest_matching,
+          bad_disconnect, resolve_version_bad_checksum,
+          pkgs_provider, find_highest_matching,
           parse_deps_ignores_optional,
           oauth_download_with_token, oauth_download_token_refresh].
 
@@ -236,6 +237,20 @@ bad_disconnect(Config) ->
     State = ?config(state, Config),
     ?assertEqual({fetch_fail, Pkg, Vsn},
                  rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?good_checksum, ?good_checksum, ?config(repo_config, Config)}, State, #{}, true)).
+
+%% A locked hash that matches no release of the locked version must give
+%% not_found. Retrying the lookup with the parsed version used to crash when
+%% printing the checksum mismatch warning.
+resolve_version_bad_checksum(Config) ->
+    State = ?config(state, Config),
+    %% the registry has nothing newer to offer
+    meck:expect(rebar_packages, update_package, fun(_, _, _) -> fail end),
+    ?assertEqual(not_found,
+                 rebar_packages:resolve_version(<<"goodpkg">>, <<"1.0.0">>, undefined,
+                                                ?bad_checksum, ?PACKAGE_TABLE, State)),
+    ?assertMatch({ok, #package{outer_checksum = ?good_checksum}, _},
+                 rebar_packages:resolve_version(<<"goodpkg">>, <<"1.0.0">>, undefined,
+                                                ?good_checksum, ?PACKAGE_TABLE, State)).
 
 pkgs_provider(Config) ->
     Config1 = rebar_test_utils:init_rebar_state(Config),
