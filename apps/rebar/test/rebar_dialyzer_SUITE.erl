@@ -18,10 +18,12 @@
          exclude_and_extra/1,
          cli_args/1,
          single_app_succ_typing/1,
+         module_succ_typing/1,
          extra_src_dirs/1,
          no_existing_incremental_plt/1,
          update_incremental_plt/1,
-         incremental_cli_args/1]).
+         incremental_cli_args/1,
+         incremental_module_succ_typing/1]).
 
 -include_lib("common_test/include/ct.hrl").
 -include_lib("eunit/include/eunit.hrl").
@@ -80,6 +82,7 @@ groups() ->
     [{empty, [empty_base_plt, empty_app_plt, empty_app_succ_typings]},
      {build_and_check, [cli_args,
                         single_app_succ_typing,
+                        module_succ_typing,
                         build_release_plt,
                         plt_apps_option,
                         exclude_and_extra,
@@ -87,7 +90,8 @@ groups() ->
      {update, [update_base_plt, update_app_plt]},
      {incremental, [no_existing_incremental_plt,
                     update_incremental_plt,
-                    incremental_cli_args]}].
+                    incremental_cli_args,
+                    incremental_module_succ_typing]}].
 
 empty_base_plt(Config) ->
     AppDir = ?config(apps, Config),
@@ -431,6 +435,42 @@ single_app_succ_typing(Config) ->
     {ok, _} =
         rebar3:run(rebar_state:new(State, RebarConfig, AppDir), Command2).
 
+module_succ_typing(Config) ->
+    AppDir = ?config(apps, Config),
+    RebarConfig = ?config(rebar_config, Config),
+
+    Name = rebar_test_utils:create_random_name("app1_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [erts]),
+    Other = "not_a_real_src_" ++ Name,
+    Warning = write_warning_module(AppDir, Name),
+
+    %% the project has warnings
+    {error, {rebar_prv_dialyzer, {dialyzer_warnings, 1}}} =
+        rebar_test_utils:run_and_check(Config, RebarConfig, ["dialyzer"],
+                                       return),
+
+    %% the modules without warnings, in one option or in several
+    Modules = Name ++ "," ++ Other,
+    rebar_test_utils:run_and_check(Config, RebarConfig,
+                                   ["dialyzer", "--module=" ++ Modules],
+                                   {ok, [{app, Name}]}),
+    rebar_test_utils:run_and_check(Config, RebarConfig,
+                                   ["dialyzer", "-m", Name, "-m", Other],
+                                   {ok, [{app, Name}]}),
+
+    %% the module with the warning
+    {error, {rebar_prv_dialyzer, {dialyzer_warnings, 1}}} =
+        rebar_test_utils:run_and_check(Config, RebarConfig,
+                                       ["dialyzer", "--module=" ++ Warning],
+                                       return),
+
+    %% a module that is not in the project
+    rebar_test_utils:run_and_check(Config, RebarConfig,
+                                   ["dialyzer", "--module=not_a_module"],
+                                   {error, {rebar_prv_dialyzer,
+                                            {unknown_module, "not_a_module"}}}).
+
 extra_src_dirs(Config) ->
     AppDir = ?config(apps, Config),
     State = ?config(state, Config),
@@ -580,7 +620,50 @@ incremental_cli_args(Config) ->
     end,
     ok.
 
+incremental_module_succ_typing(Config) ->
+    AppDir = ?config(apps, Config),
+    [{dialyzer, Opts}] = ?config(rebar_config, Config),
+    RebarConfig = [{dialyzer, [incremental|Opts]}],
+    Plt = ?config(plt, Config),
+
+    Name = rebar_test_utils:create_random_name("app1_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    {ok, App} = rebar_test_utils:create_app(AppDir, Name, Vsn, [erts]),
+    Warning = write_warning_module(AppDir, Name),
+
+    %% the warning of the other module is not reported...
+    rebar_test_utils:run_and_check(Config, RebarConfig,
+                                   ["dialyzer", "--module=" ++ Name],
+                                   {ok, [{app, Name}]}),
+
+    %% ...but the whole project is analyzed
+    {ok, PltModules} = plt_modules(Plt),
+    ?assertEqual(lists:sort(erts_modules() ++ app_modules(App)), PltModules),
+
+    %% the module with the warning
+    {error, {rebar_prv_dialyzer, {dialyzer_warnings, 1}}} =
+        rebar_test_utils:run_and_check(Config, RebarConfig,
+                                       ["dialyzer", "--module=" ++ Warning],
+                                       return),
+
+    %% a module that is not in the project
+    rebar_test_utils:run_and_check(Config, RebarConfig,
+                                   ["dialyzer", "--module=not_a_module"],
+                                   {error, {rebar_prv_dialyzer,
+                                            {unknown_module, "not_a_module"}}}).
+
 %% Helpers
+
+%% Writes a module whose only warning is a spec that does not match its
+%% success typing, and returns its name.
+write_warning_module(AppDir, Name) ->
+    Module = Name ++ "_warning",
+    File = filename:join([AppDir, "src", Module ++ ".erl"]),
+    ok = file:write_file(File, ["-module(", Module, ").\n"
+                                "-export([f/0]).\n"
+                                "-spec f() -> atom().\n"
+                                "f() -> 1.\n"]),
+    Module.
 
 erts_files() ->
     ErtsDir = filename:join(code:lib_dir(erts), "ebin"),
