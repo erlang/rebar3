@@ -32,6 +32,9 @@ init(State) ->
             {plt_location, undefined, "plt-location", string, "The location of the PLT file, defaults to the profile's base directory"},
             {plt_prefix, undefined, "plt-prefix", string, "The prefix to the PLT file, defaults to \"rebar3\"" },
             {app, $a, "app", string, "Perform success typing analysis of a single application"},
+            {module, $m, "module", string,
+             "Perform success typing analysis of a comma separated list "
+             "of modules"},
             {base_plt_prefix, undefined, "base-plt-prefix", string, "The prefix to the base PLT file, defaults to \"rebar3\"" },
             {statistics, undefined, "statistics", boolean, "Print information about the progress of execution. Default: false" }],
     Opts1 =
@@ -91,6 +94,12 @@ desc() ->
     "\n"
     "For example, to warn on unmatched returns: \n"
     "{dialyzer, [{warnings, [unmatched_returns]}]}.\n"
+    "\n"
+    "With `--module`, only the given modules are analyzed, and calls from "
+    "them to the rest of the project are known only if it is in the PLT, "
+    "as with `{plt_apps, all_apps}`. In incremental mode the whole project "
+    "is analyzed, and `--module` selects the modules whose warnings are "
+    "reported.\n"
     "\n"
     "*The direct dependent applications are listed in `applications` and "
     "`included_applications` of their .app files.\n"
@@ -545,7 +554,8 @@ incremental(Args, State, Plt, Output) ->
     %%  - use it as a base PLT and output to the project
     ?INFO("Running incremental analysis...", []),
     PLTFiles = proj_plt_files(State),
-    WarningFiles = proj_files(proplists:get_value(app, Args), State),
+    ProjFiles = proj_files(proplists:get_value(app, Args), State),
+    WarningFiles = module_files(Args, ProjFiles),
     {_BaseWarnings, BaseIncrPlt, State1} = ensure_incremental_base_plt(Args, State),
     PltOpts = case dialyzer:plt_info(Plt) of
         {ok, _} -> % Exists
@@ -556,7 +566,7 @@ incremental(Args, State, Plt, Output) ->
     Opts = [{analysis_type, incremental},
             {get_warnings, true},
             {from, byte_code},
-            {files, ordsets:from_list(PLTFiles ++ WarningFiles)},
+            {files, ordsets:from_list(PLTFiles ++ ProjFiles)},
             {warning_files, WarningFiles}
             | PltOpts],
     run_dialyzer(State1, Opts, Output).
@@ -568,7 +578,7 @@ succ_typings(Args, State, Plt, Output) ->
         _ ->
             ?INFO("Doing success typing analysis...", []),
             Files = proj_files(proplists:get_value(app, Args), State),
-            succ_typings_(State, Plt, Output, Files)
+            succ_typings_(State, Plt, Output, module_files(Args, Files))
     end.
 
 succ_typings_(State, Plt, _, []) ->
@@ -602,6 +612,27 @@ proj_files(SingleApp, State) ->
     PltMods = get_config(State, plt_extra_mods, []) ++ BasePltMods,
     ExtraDirs = rebar_dir:extra_src_dirs(rebar_state:opts(State)),
     get_files(State, "project warning", Apps, PltApps, [], PltMods, ExtraDirs).
+
+%% The files of the modules given with `--module', or all the files.
+module_files(Args, Files) ->
+    case proplists:get_all_values(module, Args) of
+        [] ->
+            Files;
+        Values ->
+            Modules = lists:usort(
+                        lists:append([rebar_string:lexemes(Value, ", ")
+                                      || Value <- Values])),
+            Ext = code:objfile_extension(),
+            ByModule = maps:from_list([{filename:basename(File, Ext), File}
+                                       || File <- Files]),
+            [module_file(Module, ByModule) || Module <- Modules]
+    end.
+
+module_file(Module, ByModule) ->
+    case maps:find(Module, ByModule) of
+        {ok, File} -> File;
+        error -> throw({unknown_module, Module})
+    end.
 
 run_dialyzer(State, Opts, Output) ->
     {Args, _} = rebar_state:command_parsed_args(State),
