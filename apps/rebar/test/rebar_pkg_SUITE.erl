@@ -22,7 +22,8 @@ all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
           offline_badhash_cache,
           offline_registry_from_cache, offline_registry_missing,
           offline_registry_ignores_mismatch, offline_requirements_to_deps,
-          offline_lock_mismatch, offline_compile_from_cache,
+          offline_lock_mismatch, offline_prefers_cached_versions,
+          offline_compile_from_cache,
           pkgs_provider, find_highest_matching,
           parse_deps_ignores_optional,
           oauth_download_with_token, oauth_download_token_refresh].
@@ -130,7 +131,8 @@ init_per_testcase(Name, Config0) when Name =:= offline_uncached;
 init_per_testcase(Name, Config0) when Name =:= offline_registry_from_cache;
                                       Name =:= offline_registry_missing;
                                       Name =:= offline_registry_ignores_mismatch;
-                                      Name =:= offline_lock_mismatch ->
+                                      Name =:= offline_lock_mismatch;
+                                      Name =:= offline_prefers_cached_versions ->
     Config = mock_config(Name, [{good_cache, false},
                                 {pkg, {<<"goodpkg">>, <<"1.0.0">>}} | Config0]),
     %% start without any known package, as on a fresh cache
@@ -455,6 +457,31 @@ offline_lock_mismatch(Config) ->
                                                 Checksum, ?PACKAGE_TABLE, State)),
     ?assertNot(meck:called(r3_hex_repo, get_package, '_')).
 
+%% The package index can list releases from earlier online runs that aren't in
+%% the cache. Offline, a cached release is preferred, but without one the index
+%% is still used, as for an app that is already installed.
+offline_prefers_cached_versions(Config) ->
+    State = ?config(state, Config),
+    Cache = ?config(cache_dir, Config),
+    _ = make_pkg_tarball(Cache, <<"offpkg">>, <<"1.0.0">>, #{}),
+    _ = make_pkg_tarball(Cache, <<"offdep">>, <<"1.0.0">>, #{}),
+    %% as if loaded from packages.idx: a newer offpkg, only a newer offdep, and
+    %% an offold that isn't cached at all
+    insert_index_release(<<"offpkg">>, <<"1.0.0">>),
+    insert_index_release(<<"offpkg">>, <<"1.1.0">>),
+    insert_index_release(<<"offdep">>, <<"1.1.0">>),
+    insert_index_release(<<"offold">>, <<"1.0.0">>),
+    ?assertMatch({ok, #package{key = {<<"offpkg">>, {{1,0,0}, {[],[]}}, <<"hexpm">>}}, _},
+                 rebar_packages:resolve_version(<<"offpkg">>, <<"~> 1.0">>, undefined,
+                                                undefined, ?PACKAGE_TABLE, State)),
+    ?assertMatch({ok, #package{key = {<<"offdep">>, {{1,0,0}, {[],[]}}, <<"hexpm">>}}, _},
+                 rebar_packages:resolve_version(<<"offdep">>, <<"~> 1.0">>, undefined,
+                                                undefined, ?PACKAGE_TABLE, State)),
+    ?assertMatch({ok, #package{key = {<<"offold">>, {{1,0,0}, {[],[]}}, <<"hexpm">>}}, _},
+                 rebar_packages:resolve_version(<<"offold">>, <<"~> 1.0">>, undefined,
+                                                undefined, ?PACKAGE_TABLE, State)),
+    ?assertNot(meck:called(r3_hex_repo, get_package, '_')).
+
 %% End to end: with only tarballs in the cache and no package index, an
 %% offline build resolves and fetches packages, including transitive ones.
 offline_compile_from_cache(Config) ->
@@ -684,6 +711,14 @@ make_pkg_tarball(Dir, Name, Vsn, Requirements) ->
         r3_hex_tarball:create(Metadata, Files),
     ok = file:write_file(filename:join(Dir, App ++ "-" ++ binary_to_list(Vsn) ++ ".tar"), Tarball),
     list_to_binary(io_lib:format("~64.16.0B", [Checksum])).
+
+insert_index_release(Name, Vsn) ->
+    {ok, Parsed} = rebar_semver:parse_version(Vsn),
+    true = ets:insert(?PACKAGE_TABLE, #package{key = {Name, Parsed, <<"hexpm">>},
+                                               dependencies = [],
+                                               retired = false,
+                                               inner_checksum = ?good_checksum,
+                                               outer_checksum = ?good_checksum}).
 
 lookup_package(Name, Vsn) ->
     {ok, Parsed} = rebar_semver:parse_version(Vsn),

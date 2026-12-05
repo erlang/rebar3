@@ -498,18 +498,34 @@ resolve_version(Dep, DepVsn, _OldHash, Hash, HexRegistry, State) ->
 resolve_version_no_package(Dep, DepVsn, Hash, HexRegistry, State) ->
     case rebar_semver:parse_constraint(DepVsn) of
         {ok, _} ->
-            Fun = fun(Repo) ->
-                case resolve_version_(Dep, DepVsn, Repo, HexRegistry, State) of
-                    none ->
-                        not_found;
-                    {ok, Vsn} ->
-                        get_package(Dep, Vsn, Hash, [Repo], HexRegistry, State)
-                end
-            end,
-            handle_missing_no_exception(Fun, Dep, State);
+            %% Offline, prefer a release whose tarball is in the cache: the
+            %% index may also list releases from earlier online runs.
+            Offline = rebar_state:get(State, offline, false),
+            Fun = resolve_in_repo(Dep, DepVsn, Hash, HexRegistry, State, Offline),
+            case handle_missing_no_exception(Fun, Dep, State) of
+                not_found when Offline ->
+                    %% None is cached, but an app that is already installed
+                    %% can still match a release in the index.
+                    Resources = rebar_state:resources(State),
+                    #{repos := RepoConfigs} = rebar_resource_v2:find_resource_state(pkg, Resources),
+                    check_all_repos(resolve_in_repo(Dep, DepVsn, Hash, HexRegistry, State, false),
+                                    RepoConfigs);
+                Result ->
+                    Result
+            end;
         
         Error ->
             Error
+    end.
+
+resolve_in_repo(Dep, DepVsn, Hash, HexRegistry, State, CachedOnly) ->
+    fun(Repo) ->
+        case resolve_version_(Dep, DepVsn, Repo, HexRegistry, State, CachedOnly) of
+            none ->
+                not_found;
+            {ok, Vsn} ->
+                get_package(Dep, Vsn, Hash, [Repo], HexRegistry, State)
+        end
     end.
 
     
@@ -539,16 +555,37 @@ handle_missing_no_exception(Fun, Dep, State) ->
     end.
 
 resolve_version_(Dep, Constraint, Repo, HexRegistry, State) ->
+    resolve_version_(Dep, Constraint, Repo, HexRegistry, State, false).
+
+resolve_version_(Dep, Constraint, Repo, HexRegistry, State, CachedOnly) ->
     case rebar_semver:parse_constraint(Constraint) of
         {ok, Match} ->
             AllowPreRelease = rebar_semver:is_prerelease_or_build(Constraint),
             AllVersions = get_package_versions(Dep, AllowPreRelease, Repo, HexRegistry, State),
-            resolve_version_loop(Match, AllVersions, none);
+            Versions = case CachedOnly of
+                           true -> cached_versions(Dep, Repo, AllVersions, State);
+                           false -> AllVersions
+                       end,
+            resolve_version_loop(Match, Versions, none);
     
         Error ->
             Error
     end.
     
+%% The versions whose tarball is in the repo's package cache.
+cached_versions(Dep, Repo, Versions, State) ->
+    {ok, RepoConfig} = rebar_hex_repos:get_repo_config(Repo, State),
+    case offline_package_dir(RepoConfig, State) of
+        {ok, PackageDir} ->
+            [Vsn || Vsn <- Versions,
+                    filelib:is_regular(
+                      filename:join(PackageDir, <<Dep/binary, "-",
+                                                  (rebar_semver:format(Vsn))/binary,
+                                                  ".tar">>))];
+        none ->
+            []
+    end.
+
 resolve_version_loop(_Constraint, [], none) -> none;
 resolve_version_loop(_Constraint, [], BestMatch) -> {ok, BestMatch};
 resolve_version_loop(Constraint, [Vsn|R], none) ->
