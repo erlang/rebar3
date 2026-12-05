@@ -17,6 +17,7 @@
 all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
           badindexchk, badhash_cache, bad_to_good, good_disconnect,
           bad_disconnect, resolve_version_bad_checksum,
+          badhash_cache_fetch, offline_refuses_other_sources,
           pkgs_provider, find_highest_matching,
           parse_deps_ignores_optional,
           oauth_download_with_token, oauth_download_token_refresh].
@@ -66,7 +67,11 @@ init_per_testcase(badhash_nocache=Name, Config0) ->
               {pkg, {<<"goodpkg">>, <<"1.0.0">>}}
              | Config0],
     mock_config(Name, Config);
-init_per_testcase(badhash_cache=Name, Config0) ->
+init_per_testcase(offline_refuses_other_sources, Config) ->
+    %% no mocks: a real state in offline mode
+    Config;
+init_per_testcase(Name, Config0) when Name =:= badhash_cache;
+                                      Name =:= badhash_cache_fetch ->
     Pkg = {<<"goodpkg">>, <<"1.0.0">>},
     Config1 = [{good_cache, true},
                {pkg, Pkg}
@@ -251,6 +256,30 @@ resolve_version_bad_checksum(Config) ->
     ?assertMatch({ok, #package{outer_checksum = ?good_checksum}, _},
                  rebar_packages:resolve_version(<<"goodpkg">>, <<"1.0.0">>, undefined,
                                                 ?good_checksum, ?PACKAGE_TABLE, State)).
+
+%% An error of the package resource is passed on as it is, so that rebar3 shows
+%% its message instead of crashing in rebar_fetch:format_error/1.
+badhash_cache_fetch(Config) ->
+    {Pkg,Vsn} = ?config(pkg, Config),
+    State = ?config(state, Config),
+    {ok, AppInfo0} = rebar_app_info:new(Pkg, Vsn, ?config(tmp_dir, Config)),
+    AppInfo = rebar_app_info:source(AppInfo0, {pkg, Pkg, Vsn, ?bad_checksum, ?bad_checksum,
+                                               ?config(repo_config, Config)}),
+    Error = try rebar_fetch:download_source(AppInfo, State) catch throw:E -> E end,
+    ?assertMatch({error, {rebar_pkg_resource, {bad_registry_checksum, _, _, _, _}}}, Error),
+    {error, {rebar_pkg_resource, Reason}} = Error,
+    ?assertMatch(<<"The checksum", _/binary>>,
+                 unicode:characters_to_binary(rebar_pkg_resource:format_error(Reason))).
+
+offline_refuses_other_sources(Config) ->
+    State = rebar_state:set(rebar_state:new(), offline, true),
+    Source = {git, "https://example.org/dep.git", {tag, "1.0.0"}},
+    {ok, AppInfo0} = rebar_app_info:new(<<"dep">>, <<"1.0.0">>, ?config(priv_dir, Config)),
+    AppInfo = rebar_app_info:source(AppInfo0, Source),
+    Error = try rebar_fetch:download_source(AppInfo, State) catch throw:E -> E end,
+    ?assertEqual({error, {rebar_fetch, {offline, Source}}}, Error),
+    ?assertMatch(<<"Can't fetch dep in offline mode: ", _/binary>>,
+                 unicode:characters_to_binary(rebar_fetch:format_error({offline, Source}))).
 
 pkgs_provider(Config) ->
     Config1 = rebar_test_utils:init_rebar_state(Config),

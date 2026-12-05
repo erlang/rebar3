@@ -36,6 +36,9 @@ download_source(AppInfo, State)  ->
                 false ->
                     throw(?PRV_ERROR({dep_app_not_found, rebar_app_info:name(AppInfo1)}))
             end;
+        {error, {error, {Module, _}} = Error} when is_atom(Module) ->
+            %% already an error of the resource, with its own message
+            throw(Error);
         {error, Reason} ->
             throw(?PRV_ERROR(Reason))
     catch
@@ -52,7 +55,7 @@ download_source(AppInfo, State)  ->
 download_source_(AppInfo, State) ->
     case rebar_state:get(State, offline, false) of
         true ->
-            {error, {?MODULE, offline}};
+            {error, {offline, rebar_app_info:source(AppInfo)}};
         false ->
             download_source_online(AppInfo, State)
     end.
@@ -100,6 +103,8 @@ format_error({fetch_fail, Name, Vsn}) ->
     io_lib:format("Failed to fetch and copy dep: ~ts-~ts", [Name, Vsn]);
 format_error({fetch_fail, Source}) ->
     io_lib:format("Failed to fetch and copy dep: ~p", [Source]);
+format_error({offline, Source}) ->
+    io_lib:format("Can't fetch dep in offline mode: ~p", [Source]);
 format_error({dep_app_not_found, AppName}) ->
     io_lib:format("Dependency failure: source for ~ts does not contain a "
                   "recognizable project and can not be built", [AppName]).

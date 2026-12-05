@@ -125,8 +125,8 @@ make_vsn(_, _) ->
     {error, "Replacing version of type pkg not supported."}.
 
 format_error({bad_registry_checksum, Name, Vsn, Expected, Found}) ->
-    io_lib:format("The checksum for package at ~ts-~ts (~ts) does not match the "
-                  "checksum expected from the registry (~ts). "
+    io_lib:format("The checksum for package at ~ts-~ts (~64.16.0B) does not match the "
+                  "checksum expected from the registry (~64.16.0B). "
                   "Run `rebar3 do unlock ~ts, update` and then try again.",
                   [Name, Vsn, Found, Expected, Name]).
 
