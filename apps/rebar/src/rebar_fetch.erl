@@ -53,14 +53,22 @@ download_source(AppInfo, State)  ->
     end.
 
 download_source_(AppInfo, State) ->
-    case rebar_state:get(State, offline, false) of
+    case rebar_state:get(State, offline, false) andalso not is_pkg(AppInfo) of
         true ->
             {error, {offline, rebar_app_info:source(AppInfo)}};
         false ->
-            download_source_online(AppInfo, State)
+            %% In offline mode, packages can still be taken from the local
+            %% package cache: rebar_pkg_resource never goes to the network then.
+            download_source_via_resource(AppInfo, State)
     end.
 
-download_source_online(AppInfo, State) ->
+is_pkg(AppInfo) ->
+    case rebar_app_info:source(AppInfo) of
+        Source when is_tuple(Source), element(1, Source) =:= pkg -> true;
+        _ -> false
+    end.
+
+download_source_via_resource(AppInfo, State) ->
     AppDir = rebar_app_info:dir(AppInfo),
     TmpDir = ec_file:insecure_mkdtemp(),
     AppDir1 = rebar_utils:to_list(AppDir),

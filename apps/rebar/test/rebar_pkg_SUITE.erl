@@ -18,6 +18,8 @@ all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
           badindexchk, badhash_cache, bad_to_good, good_disconnect,
           bad_disconnect, resolve_version_bad_checksum,
           badhash_cache_fetch, offline_refuses_other_sources,
+          offline_cached, offline_uncached, offline_uncached_fetch,
+          offline_badhash_cache,
           pkgs_provider, find_highest_matching,
           parse_deps_ignores_optional,
           oauth_download_with_token, oauth_download_token_refresh].
@@ -108,6 +110,19 @@ init_per_testcase(bad_disconnect=Name, Config0) ->
     meck:expect(r3_hex_repo, get_tarball, fun(_, _, _) ->
                                                {error, econnrefused}
                                        end),
+    Config;
+init_per_testcase(Name, Config0) when Name =:= offline_cached;
+                                      Name =:= offline_badhash_cache ->
+    Pkg = {<<"goodpkg">>, <<"1.0.0">>},
+    Config = mock_config(Name, [{good_cache, false}, {pkg, Pkg} | Config0]),
+    copy_to_cache(Pkg, Config),
+    mock_offline(),
+    Config;
+init_per_testcase(Name, Config0) when Name =:= offline_uncached;
+                                      Name =:= offline_uncached_fetch ->
+    Config = mock_config(Name, [{good_cache, false},
+                                {pkg, {<<"goodpkg">>, <<"1.0.0">>}} | Config0]),
+    mock_offline(),
     Config;
 init_per_testcase(oauth_download_with_token=Name, Config0) ->
     Config = [{good_cache, false},
@@ -280,6 +295,54 @@ offline_refuses_other_sources(Config) ->
     ?assertEqual({error, {rebar_fetch, {offline, Source}}}, Error),
     ?assertMatch(<<"Can't fetch dep in offline mode: ", _/binary>>,
                  unicode:characters_to_binary(rebar_fetch:format_error({offline, Source}))).
+
+%% In offline mode a tarball that is in the cache is used without asking the
+%% server, even without an etag file next to it (e.g. put there by hand).
+offline_cached(Config) ->
+    Tmp = ?config(tmp_dir, Config),
+    {Pkg,Vsn} = ?config(pkg, Config),
+    State = ?config(state, Config),
+    Cache = ?config(cache_dir, Config),
+    ETagFile = filename:join(Cache, <<Pkg/binary, "-", Vsn/binary, ".etag">>),
+    ?assertNot(filelib:is_regular(ETagFile)),
+    ?assertEqual(ok,
+                 rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?good_checksum, ?good_checksum, ?config(repo_config, Config)}, State, #{}, true)),
+    ?assert(filelib:is_regular(filename:join([Tmp, "fakelib", "src", "fakelib.erl"]))),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
+
+offline_uncached(Config) ->
+    Tmp = ?config(tmp_dir, Config),
+    {Pkg,Vsn} = ?config(pkg, Config),
+    State = ?config(state, Config),
+    Cache = ?config(cache_dir, Config),
+    CachePath = filename:join(Cache, binary_to_list(<<Pkg/binary, "-", Vsn/binary, ".tar">>)),
+    ?assertEqual({error, {rebar_pkg_resource, {offline_not_cached, Pkg, Vsn, CachePath}}},
+                 rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?good_checksum, ?good_checksum, ?config(repo_config, Config)}, State, #{}, true)),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')),
+    ?assertNot(filelib:is_regular(CachePath)).
+
+%% Through rebar_fetch, as in a build, the error names the expected cache path.
+offline_uncached_fetch(Config) ->
+    {Pkg,Vsn} = ?config(pkg, Config),
+    State = ?config(state, Config),
+    {ok, AppInfo0} = rebar_app_info:new(Pkg, Vsn, ?config(tmp_dir, Config)),
+    AppInfo = rebar_app_info:source(AppInfo0, {pkg, Pkg, Vsn, ?good_checksum, ?good_checksum,
+                                               ?config(repo_config, Config)}),
+    Error = try rebar_fetch:download_source(AppInfo, State) catch throw:E -> E end,
+    ?assertMatch({error, {rebar_pkg_resource, {offline_not_cached, Pkg, Vsn, _}}}, Error),
+    {error, {rebar_pkg_resource, Reason}} = Error,
+    ?assertMatch(<<"Package goodpkg-1.0.0 is not in the local package cache", _/binary>>,
+                 unicode:characters_to_binary(rebar_pkg_resource:format_error(Reason))),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
+
+%% Offline mode doesn't skip the checksum verification of cached tarballs.
+offline_badhash_cache(Config) ->
+    Tmp = ?config(tmp_dir, Config),
+    {Pkg,Vsn} = ?config(pkg, Config),
+    State = ?config(state, Config),
+    ?assertMatch({error, {rebar_pkg_resource, {bad_registry_checksum, _, _, _, _}}},
+                 rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?bad_checksum, ?bad_checksum, ?config(repo_config, Config)}, State, #{}, true)),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
 
 pkgs_provider(Config) ->
     Config1 = rebar_test_utils:init_rebar_state(Config),
@@ -470,6 +533,17 @@ mock_config(Name, Config) ->
 unmock_config(Config) ->
     meck:unload(),
     catch ets:delete(?config(mock_table, Config)).
+
+%% Like the rebar_state:get/3 mock in mock_config/2, with offline mode on.
+mock_offline() ->
+    meck:expect(rebar_state, get,
+                fun(_State, rebar_packages_cdn, _Default) ->
+                        "http://test.com/";
+                   (_State, offline, _Default) ->
+                        true;
+                   (_, _, Default) ->
+                        Default
+                end).
 
 copy_to_cache({Pkg,Vsn}, Config) ->
     Name = <<Pkg/binary, "-", Vsn/binary, ".tar">>,
