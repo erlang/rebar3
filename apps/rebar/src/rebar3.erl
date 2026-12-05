@@ -181,7 +181,21 @@ run_aux(State, RawArgs) ->
 
     {ok, Providers} = application:get_env(rebar, providers),
     %% Providers can modify profiles stored in opts, so set default after initializing providers
-    State6 = rebar_state:create_logic_providers(Providers, State5),
+    State6_ = rebar_state:create_logic_providers(Providers, State5),
+
+    {Task, Args} = parse_args(RawArgs),
+    Offline = case lists:member("--offline", Args) of
+                  true ->
+                      %% We store this redundantly in env, because some APIs
+                      %% don't get a state.
+                      os:putenv("REBAR_OFFLINE", "1"),
+                      true;
+                  false ->
+                      offline_from_env()
+              end,
+    %% Set before plugins are installed and before the defaults are taken,
+    %% which applying a profile starts over from.
+    State6 = rebar_state:set(State6_, offline, Offline),
 
     State7 = case os:getenv("REBAR_SKIP_PROJECT_PLUGINS") of
                  false ->
@@ -195,19 +209,7 @@ run_aux(State, RawArgs) ->
 
     State9 = rebar_state:default(State8, rebar_state:opts(State8)),
 
-    {Task, Args} = parse_args(RawArgs),
-    Offline = case lists:member("--offline", Args) of
-                  true ->
-                      %% We store this redundantly in env, because some APIs
-                      %% don't get a state.
-                      os:putenv("REBAR_OFFLINE", "1"),
-                      true;
-                  false ->
-                      os:getenv("REBAR_OFFLINE") =:= "1"
-              end,
-    State10 = rebar_state:set(State9, offline, Offline),
-
-    State11 = rebar_state:code_paths(State10, default, code:get_path()),
+    State11 = rebar_state:code_paths(State9, default, code:get_path()),
 
     case rebar_core:init_command(rebar_state:command_args(State11, Args), Task) of
         {ok, State12} ->
@@ -459,7 +461,8 @@ state_from_global_config(Config, GlobalConfigFile) ->
     GlobalConfigThrowAway = rebar_state:create_resources(Resources, GlobalConfigThrowAway0),
 
     Compilers = application:get_env(rebar, compilers, []),
-    GlobalConfigThrowAway1 = rebar_state:compilers(GlobalConfigThrowAway, Compilers),
+    GlobalConfigThrowAway1 = rebar_state:set(rebar_state:compilers(GlobalConfigThrowAway, Compilers),
+                                             offline, offline_from_env()),
 
     GlobalState = case rebar_state:get(GlobalConfigThrowAway1, plugins, []) of
                       [] ->
@@ -510,6 +513,10 @@ test_defined([{d, 'TEST'}|_]) -> true;
 test_defined([{d, 'TEST', true}|_]) -> true;
 test_defined([_|Rest]) -> test_defined(Rest);
 test_defined([]) -> false.
+
+-spec offline_from_env() -> boolean().
+offline_from_env() ->
+    os:getenv("REBAR_OFFLINE") =:= "1".
 
 -spec hex_cdn() -> os:env_var_value().
 hex_cdn() ->

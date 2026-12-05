@@ -23,7 +23,8 @@ all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
           offline_registry_from_cache, offline_registry_missing,
           offline_registry_ignores_mismatch, offline_requirements_to_deps,
           offline_lock_mismatch, offline_prefers_cached_versions,
-          offline_compile_from_cache,
+          offline_compile_from_cache, offline_plugin_from_cache,
+          offline_profile_from_cache,
           pkgs_provider, find_highest_matching,
           parse_deps_ignores_optional,
           oauth_download_with_token, oauth_download_token_refresh].
@@ -140,11 +141,13 @@ init_per_testcase(Name, Config0) when Name =:= offline_registry_from_cache;
     rebar_packages:new_package_table(),
     mock_offline(),
     Config;
-init_per_testcase(offline_compile_from_cache, Config0) ->
+init_per_testcase(Name, Config0) when Name =:= offline_compile_from_cache;
+                                      Name =:= offline_plugin_from_cache;
+                                      Name =:= offline_profile_from_cache ->
     %% A full run of rebar3 with the real package resource. Only the cache
     %% dir is mocked, and offline mode is turned on like a user would do it.
-    Config = rebar_test_utils:init_rebar_state(Config0, "offline_compile_"),
-    CacheRoot = filename:join(?config(priv_dir, Config), "offline_compile_cache"),
+    Config = rebar_test_utils:init_rebar_state(Config0, atom_to_list(Name) ++ "_"),
+    CacheRoot = filename:join(?config(priv_dir, Config), atom_to_list(Name) ++ "_cache"),
     meck:new(rebar_dir, [passthrough]),
     meck:expect(rebar_dir, global_cache_dir, fun(_) -> CacheRoot end),
     meck:expect(rebar_dir, global_config_dir, fun(_) -> CacheRoot end),
@@ -171,7 +174,9 @@ init_per_testcase(Name, Config0) ->
               | Config0],
     mock_config(Name, Config).
 
-end_per_testcase(offline_compile_from_cache, Config) ->
+end_per_testcase(Name, Config) when Name =:= offline_compile_from_cache;
+                                    Name =:= offline_plugin_from_cache;
+                                    Name =:= offline_profile_from_cache ->
     os:unsetenv("REBAR_OFFLINE"),
     meck:unload(),
     Config;
@@ -506,6 +511,40 @@ offline_compile_from_cache(Config) ->
     ?assertNot(meck:called(r3_hex_repo, get_package, '_')),
     ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
 
+%% Offline mode is set before plugins are installed, so plugins come from the
+%% cache as well.
+offline_plugin_from_cache(Config) ->
+    _ = make_pkg_tarball(offline_pkg_dir(Config), <<"offplug">>, <<"1.0.0">>, #{},
+                         "-export([init/1]).\ninit(State) -> {ok, State}.\n"),
+    AppDir = ?config(apps, Config),
+    Name = rebar_test_utils:create_random_name("offline_app_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [kernel, stdlib]),
+    rebar_test_utils:run_and_check(
+      Config, [{plugins, [{offplug, "1.0.0"}]}], ["compile"],
+      {ok, [{app, Name}, {plugin, "offplug", "1.0.0"}]}),
+    ?assertNot(meck:called(r3_hex_repo, get_package, '_')),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
+
+%% Applying a profile starts over from the state's defaults, which have to
+%% include offline mode.
+offline_profile_from_cache(Config) ->
+    _ = make_pkg_tarball(offline_pkg_dir(Config), <<"offpkg">>, <<"1.0.0">>, #{}),
+    AppDir = ?config(apps, Config),
+    Name = rebar_test_utils:create_random_name("offline_app_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [kernel, stdlib]),
+    rebar_test_utils:run_and_check(
+      Config, [{deps, [{offpkg, "1.0.0"}]}], ["as", "prod", "compile"],
+      {ok, [{app, Name}, {dep, "offpkg", "1.0.0"}]}),
+    ?assertNot(meck:called(r3_hex_repo, get_package, '_')),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
+
+offline_pkg_dir(Config) ->
+    PkgDir = filename:join([?config(cache_root, Config), "hex", "hexpm", "packages"]),
+    ok = filelib:ensure_dir(filename:join(PkgDir, "dummy")),
+    PkgDir.
+
 pkgs_provider(Config) ->
     Config1 = rebar_test_utils:init_rebar_state(Config),
     rebar_test_utils:run_and_check(
@@ -699,6 +738,9 @@ unmock_config(Config) ->
 %% Writes a package tarball as Hex would serve it, named the way it's cached,
 %% and returns its outer checksum in the form the registry uses.
 make_pkg_tarball(Dir, Name, Vsn, Requirements) ->
+    make_pkg_tarball(Dir, Name, Vsn, Requirements, "").
+
+make_pkg_tarball(Dir, Name, Vsn, Requirements, ModuleBody) ->
     App = binary_to_list(Name),
     Metadata = #{<<"name">> => Name, <<"app">> => Name, <<"version">> => Vsn,
                  <<"build_tools">> => [<<"rebar3">>],
@@ -706,7 +748,7 @@ make_pkg_tarball(Dir, Name, Vsn, Requirements) ->
     Files = [{"src/" ++ App ++ ".app.src",
               iolist_to_binary(["{application, ", App, ", [{description, \"test\"}, ",
                                 "{vsn, \"", Vsn, "\"}, {applications, [kernel, stdlib]}]}.\n"])},
-             {"src/" ++ App ++ ".erl", iolist_to_binary(["-module(", App, ").\n"])}],
+             {"src/" ++ App ++ ".erl", iolist_to_binary(["-module(", App, ").\n", ModuleBody])}],
     {ok, #{tarball := Tarball, outer_checksum := <<Checksum:256/big-unsigned>>}} =
         r3_hex_tarball:create(Metadata, Files),
     ok = file:write_file(filename:join(Dir, App ++ "-" ++ binary_to_list(Vsn) ++ ".tar"), Tarball),
