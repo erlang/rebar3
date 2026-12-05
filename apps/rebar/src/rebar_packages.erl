@@ -11,7 +11,8 @@
         ,resolve_version/6]).
 
 -ifdef(TEST).
--export([new_package_table/0, find_highest_matching_/5, parse_deps/1]).
+-export([new_package_table/0, find_highest_matching_/5, parse_deps/1,
+         requirements_to_deps/1]).
 -endif.
 
 -export_type([package/0]).
@@ -235,8 +236,16 @@ parse_checksum(<<Checksum:256/big-unsigned>>) ->
 parse_checksum(Checksum) ->
     Checksum.
 
-update_package(Name, RepoConfig=#{name := Repo}, State) ->
+update_package(Name, RepoConfig, State) ->
     ?MODULE:verify_table(State),
+    case rebar_state:get(State, offline, false) of
+        true ->
+            update_package_offline(rebar_utils:to_binary(Name), RepoConfig, State);
+        false ->
+            update_package_online(Name, RepoConfig, State)
+    end.
+
+update_package_online(Name, RepoConfig=#{name := Repo}, State) ->
     ?DEBUG("Getting definition for package ~ts from repo ~ts",
            [Name, rebar_hex_repos:format_repo(RepoConfig)]),
     try get_package_verified(Name, get_package_repo_config(RepoConfig), State) of
@@ -315,6 +324,118 @@ format_registry_error({freshness_expired, ExpiresAt}) ->
                   [calendar:system_time_to_rfc3339(ExpiresAt, [{offset, "Z"}]),
                    calendar:system_time_to_rfc3339(erlang:system_time(second),
                                                    [{offset, "Z"}])]).
+
+%% In offline mode the registry can't be asked, so the releases of a package
+%% are taken from its tarballs in the local package cache instead. A tarball's
+%% metadata holds the version and requirements, the data Hex builds its
+%% registry from, and the checksums are computed from the tarball itself. This
+%% way builds without network access only need the (versioned, immutable)
+%% tarballs from https://repo.hex.pm/tarballs/, not a copy of the registry.
+%%
+%% Releases already known, e.g. from the package index of an earlier online
+%% run, are kept as they are, and nothing is written to the package index: it
+%% only ever holds data from the registry.
+update_package_offline(Name, RepoConfig=#{name := Repo}, State) ->
+    case offline_package_dir(RepoConfig, State) of
+        {ok, PackageDir} ->
+            Files = case file:list_dir(PackageDir) of
+                        {ok, Fs} -> Fs;
+                        {error, _} -> []
+                    end,
+            case [Package || File <- Files,
+                             {ok, Package} <- [cached_release(Name, Repo, PackageDir, File)]] of
+                [] ->
+                    ?WARN("Package ~ts was not found in the local package cache (~ts) "
+                          "and offline mode is enabled", [Name, PackageDir]),
+                    fail;
+                Packages ->
+                    _ = [ets:insert_new(?PACKAGE_TABLE, Package) || Package <- Packages],
+                    ok
+            end;
+        none ->
+            fail
+    end.
+
+%% Offline, a package directory that can't be created (e.g. in a read-only
+%% cache) has no tarballs to offer.
+offline_package_dir(RepoConfig, State) ->
+    try ?MODULE:package_dir(RepoConfig, State)
+    catch
+        error:{badmatch, {error, Reason}} ->
+            ?DEBUG("No package cache for repo ~ts: ~ts",
+                   [maps:get(name, RepoConfig), file:format_error(Reason)]),
+            none
+    end.
+
+%% Returns the release in `File' if it is a valid tarball of package `Name'.
+%% Tarballs are cached as <name>-<version>.tar and Hex package names can't
+%% contain a "-", so the prefix check doesn't match other packages.
+cached_release(Name, Repo, PackageDir, File) ->
+    Prefix = binary_to_list(Name) ++ "-",
+    case is_list(File) andalso lists:prefix(Prefix, File)
+         andalso filename:extension(File) =:= ".tar" of
+        false ->
+            skip;
+        true ->
+            Vsn = unicode:characters_to_binary(
+                    lists:nthtail(length(Prefix), filename:rootname(File))),
+            Path = filename:join(PackageDir, File),
+            case unpack_cached(Path) of
+                {ok, #{metadata := Metadata = #{<<"version">> := Vsn},
+                       inner_checksum := InnerChecksum,
+                       outer_checksum := OuterChecksum}} ->
+                    case {maps:get(<<"name">>, Metadata, Name),
+                          rebar_semver:parse_version(Vsn)} of
+                        {Name, {ok, Parsed}} ->
+                            ?DEBUG("Offline mode, using cached package ~ts", [Path]),
+                            Requirements = maps:get(<<"requirements">>, Metadata, #{}),
+                            {ok, #package{key={Name, Parsed, Repo},
+                                          inner_checksum=parse_checksum(InnerChecksum),
+                                          outer_checksum=parse_checksum(OuterChecksum),
+                                          retired=false,
+                                          dependencies=parse_deps(requirements_to_deps(Requirements))}};
+                        _ ->
+                            ?DEBUG("Ignoring ~ts: not package ~ts-~ts", [Path, Name, Vsn]),
+                            skip
+                    end;
+                {ok, _} ->
+                    ?DEBUG("Ignoring ~ts: not package ~ts-~ts", [Path, Name, Vsn]),
+                    skip;
+                {error, Reason} ->
+                    ?WARN("Ignoring invalid package tarball ~ts: ~ts",
+                          [Path, format_tarball_error(Reason)]),
+                    skip
+            end
+    end.
+
+unpack_cached(Path) ->
+    try r3_hex_tarball:unpack({file, Path}, none)
+    catch
+        %% e.g. a directory, or a file that can't be read
+        error:{badmatch, {error, Reason}} -> {error, {unreadable, Reason}}
+    end.
+
+format_tarball_error({unreadable, Reason}) ->
+    file:format_error(Reason);
+format_tarball_error(Reason) ->
+    try r3_hex_tarball:format_error(Reason)
+    catch error:function_clause -> io_lib:format("~p", [Reason])
+    end.
+
+%% Turns the requirements of a tarball's metadata into dependencies in the form
+%% the registry returns them, for parse_deps/1.
+requirements_to_deps(Requirements) when is_map(Requirements) ->
+    [maps:merge(#{package => Package,
+                  requirement => Requirement,
+                  optional => maps:get(<<"optional">>, Requirement0, false)},
+                case Requirement0 of
+                    #{<<"app">> := App} -> #{app => App};
+                    _ -> #{}
+                end)
+     || {Package, Requirement0 = #{<<"requirement">> := Requirement}}
+            <- maps:to_list(Requirements)];
+requirements_to_deps(_) ->
+    [].
 
 get_package_repo_config(RepoConfig=#{mirror_of := _}) ->
     get_package_repo_config(maps:remove(mirror_of, RepoConfig));

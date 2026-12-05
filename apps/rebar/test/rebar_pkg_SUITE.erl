@@ -20,6 +20,9 @@ all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
           badhash_cache_fetch, offline_refuses_other_sources,
           offline_cached, offline_uncached, offline_uncached_fetch,
           offline_badhash_cache,
+          offline_registry_from_cache, offline_registry_missing,
+          offline_registry_ignores_mismatch, offline_requirements_to_deps,
+          offline_lock_mismatch, offline_compile_from_cache,
           pkgs_provider, find_highest_matching,
           parse_deps_ignores_optional,
           oauth_download_with_token, oauth_download_token_refresh].
@@ -124,6 +127,28 @@ init_per_testcase(Name, Config0) when Name =:= offline_uncached;
                                 {pkg, {<<"goodpkg">>, <<"1.0.0">>}} | Config0]),
     mock_offline(),
     Config;
+init_per_testcase(Name, Config0) when Name =:= offline_registry_from_cache;
+                                      Name =:= offline_registry_missing;
+                                      Name =:= offline_registry_ignores_mismatch;
+                                      Name =:= offline_lock_mismatch ->
+    Config = mock_config(Name, [{good_cache, false},
+                                {pkg, {<<"goodpkg">>, <<"1.0.0">>}} | Config0]),
+    %% start without any known package, as on a fresh cache
+    catch ets:delete(?PACKAGE_TABLE),
+    rebar_packages:new_package_table(),
+    mock_offline(),
+    Config;
+init_per_testcase(offline_compile_from_cache, Config0) ->
+    %% A full run of rebar3 with the real package resource. Only the cache
+    %% dir is mocked, and offline mode is turned on like a user would do it.
+    Config = rebar_test_utils:init_rebar_state(Config0, "offline_compile_"),
+    CacheRoot = filename:join(?config(priv_dir, Config), "offline_compile_cache"),
+    meck:new(rebar_dir, [passthrough]),
+    meck:expect(rebar_dir, global_cache_dir, fun(_) -> CacheRoot end),
+    meck:expect(rebar_dir, global_config_dir, fun(_) -> CacheRoot end),
+    meck:new(r3_hex_repo, [passthrough]),
+    os:putenv("REBAR_OFFLINE", "1"),
+    [{cache_root, CacheRoot} | Config];
 init_per_testcase(oauth_download_with_token=Name, Config0) ->
     Config = [{good_cache, false},
               {pkg, {<<"goodpkg">>, <<"1.0.0">>}},
@@ -144,6 +169,10 @@ init_per_testcase(Name, Config0) ->
               | Config0],
     mock_config(Name, Config).
 
+end_per_testcase(offline_compile_from_cache, Config) ->
+    os:unsetenv("REBAR_OFFLINE"),
+    meck:unload(),
+    Config;
 end_per_testcase(_, Config) ->
     unmock_config(Config),
     Config.
@@ -344,6 +373,112 @@ offline_badhash_cache(Config) ->
                  rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?bad_checksum, ?bad_checksum, ?config(repo_config, Config)}, State, #{}, true)),
     ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
 
+%% In offline mode the releases of a package come from its cached tarballs.
+offline_registry_from_cache(Config) ->
+    State = ?config(state, Config),
+    Cache = ?config(cache_dir, Config),
+    RepoConfig = ?config(repo_config, Config),
+    Requirements = #{<<"offdep">> => #{<<"app">> => <<"offdep">>,
+                                       <<"optional">> => false,
+                                       <<"requirement">> => <<"~> 1.0">>,
+                                       <<"repository">> => <<"hexpm">>}},
+    Checksum1 = make_pkg_tarball(Cache, <<"offpkg">>, <<"1.0.0">>, Requirements),
+    Checksum2 = make_pkg_tarball(Cache, <<"offpkg">>, <<"1.1.0">>, #{}),
+    %% a package whose name merely starts the same is a different package
+    _ = make_pkg_tarball(Cache, <<"offpkg_other">>, <<"2.0.0">>, #{}),
+    ?assertEqual(ok, rebar_packages:update_package(<<"offpkg">>, RepoConfig, State)),
+    ?assertMatch([#package{outer_checksum = Checksum1,
+                           retired = false,
+                           dependencies = [{<<"offdep">>, {pkg, <<"offdep">>, <<"~> 1.0">>, _, _}}]}],
+                 lookup_package(<<"offpkg">>, <<"1.0.0">>)),
+    ?assertMatch([#package{outer_checksum = Checksum2, dependencies = []}],
+                 lookup_package(<<"offpkg">>, <<"1.1.0">>)),
+    ?assertEqual([], ets:match_object(?PACKAGE_TABLE,
+                                      #package{key = {<<"offpkg_other">>, '_', '_'}, _ = '_'})),
+    ?assertNot(meck:called(r3_hex_repo, get_package, '_')),
+    %% the package index only ever holds data from the registry
+    ?assertNot(filelib:is_regular(filename:join(Cache, "packages.idx"))).
+
+offline_registry_missing(Config) ->
+    State = ?config(state, Config),
+    RepoConfig = ?config(repo_config, Config),
+    ?assertEqual(fail, rebar_packages:update_package(<<"offpkg">>, RepoConfig, State)),
+    %% a package directory that can't be created, as in a read-only cache
+    meck:expect(rebar_packages, package_dir,
+                fun(_, _) -> error({badmatch, {error, eacces}}) end),
+    ?assertEqual(fail, rebar_packages:update_package(<<"offpkg">>, RepoConfig, State)),
+    ?assertNot(meck:called(r3_hex_repo, get_package, '_')).
+
+%% Cached files that aren't a valid tarball of the package are ignored.
+offline_registry_ignores_mismatch(Config) ->
+    State = ?config(state, Config),
+    Cache = ?config(cache_dir, Config),
+    RepoConfig = ?config(repo_config, Config),
+    _ = make_pkg_tarball(Cache, <<"offpkg">>, <<"1.0.0">>, #{}),
+    ok = file:rename(filename:join(Cache, "offpkg-1.0.0.tar"),
+                     filename:join(Cache, "offpkg-9.9.9.tar")),
+    ok = file:write_file(filename:join(Cache, "offpkg-2.0.0.tar"), <<"not a tarball">>),
+    ok = file:make_dir(filename:join(Cache, "offpkg-3.0.0.tar")),
+    ?assertEqual(fail, rebar_packages:update_package(<<"offpkg">>, RepoConfig, State)),
+    ?assertEqual([], ets:match_object(?PACKAGE_TABLE,
+                                      #package{key = {<<"offpkg">>, '_', '_'}, _ = '_'})).
+
+%% Requirements from a tarball's metadata give the same dependencies as the
+%% registry's form of them, including dropping optional ones.
+offline_requirements_to_deps(_Config) ->
+    Requirements = #{<<"req">> => #{<<"requirement">> => <<"~> 1.0">>,
+                                    <<"optional">> => false,
+                                    <<"app">> => <<"req">>},
+                     <<"opt">> => #{<<"requirement">> => <<"~> 2.0">>,
+                                    <<"optional">> => true},
+                     <<"ali">> => #{<<"requirement">> => <<"4.0">>,
+                                    <<"app">> => <<"alias">>}},
+    RegistryDeps = [#{package => <<"req">>, requirement => <<"~> 1.0">>, app => <<"req">>},
+                    #{package => <<"opt">>, requirement => <<"~> 2.0">>, optional => true},
+                    #{package => <<"ali">>, requirement => <<"4.0">>, app => <<"alias">>}],
+    ?assertEqual(lists:sort(rebar_packages:parse_deps(RegistryDeps)),
+                 lists:sort(rebar_packages:parse_deps(
+                              rebar_packages:requirements_to_deps(Requirements)))),
+    ?assertEqual([], rebar_packages:requirements_to_deps([])).
+
+%% A locked hash is checked against the release taken from the cached tarball:
+%% a mismatch means the package isn't found, as it does online.
+offline_lock_mismatch(Config) ->
+    State = ?config(state, Config),
+    Cache = ?config(cache_dir, Config),
+    Checksum = make_pkg_tarball(Cache, <<"offpkg">>, <<"1.0.0">>, #{}),
+    ?assertEqual(not_found,
+                 rebar_packages:resolve_version(<<"offpkg">>, <<"1.0.0">>, undefined,
+                                                ?bad_checksum, ?PACKAGE_TABLE, State)),
+    ?assertMatch({ok, #package{outer_checksum = Checksum}, _},
+                 rebar_packages:resolve_version(<<"offpkg">>, <<"1.0.0">>, undefined,
+                                                Checksum, ?PACKAGE_TABLE, State)),
+    ?assertNot(meck:called(r3_hex_repo, get_package, '_')).
+
+%% End to end: with only tarballs in the cache and no package index, an
+%% offline build resolves and fetches packages, including transitive ones.
+offline_compile_from_cache(Config) ->
+    PkgDir = filename:join([?config(cache_root, Config), "hex", "hexpm", "packages"]),
+    ok = filelib:ensure_dir(filename:join(PkgDir, "dummy")),
+    Requirements = #{<<"offdep">> => #{<<"app">> => <<"offdep">>,
+                                       <<"optional">> => false,
+                                       <<"requirement">> => <<"~> 1.0">>,
+                                       <<"repository">> => <<"hexpm">>}},
+    _ = make_pkg_tarball(PkgDir, <<"offpkg">>, <<"1.0.0">>, Requirements),
+    _ = make_pkg_tarball(PkgDir, <<"offdep">>, <<"1.0.0">>, #{}),
+    _ = make_pkg_tarball(PkgDir, <<"offdep">>, <<"1.2.0">>, #{}),
+    AppDir = ?config(apps, Config),
+    Name = rebar_test_utils:create_random_name("offline_app_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [kernel, stdlib]),
+    rebar_test_utils:run_and_check(
+      Config, [{deps, [{offpkg, "1.0.0"}]}], ["compile"],
+      {ok, [{app, Name},
+            {dep, "offpkg", "1.0.0"}, {lock, pkg, "offpkg", "1.0.0"},
+            {dep, "offdep", "1.2.0"}, {lock, pkg, "offdep", "1.2.0"}]}),
+    ?assertNot(meck:called(r3_hex_repo, get_package, '_')),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
+
 pkgs_provider(Config) ->
     Config1 = rebar_test_utils:init_rebar_state(Config),
     rebar_test_utils:run_and_check(
@@ -533,6 +668,26 @@ mock_config(Name, Config) ->
 unmock_config(Config) ->
     meck:unload(),
     catch ets:delete(?config(mock_table, Config)).
+
+%% Writes a package tarball as Hex would serve it, named the way it's cached,
+%% and returns its outer checksum in the form the registry uses.
+make_pkg_tarball(Dir, Name, Vsn, Requirements) ->
+    App = binary_to_list(Name),
+    Metadata = #{<<"name">> => Name, <<"app">> => Name, <<"version">> => Vsn,
+                 <<"build_tools">> => [<<"rebar3">>],
+                 <<"requirements">> => Requirements},
+    Files = [{"src/" ++ App ++ ".app.src",
+              iolist_to_binary(["{application, ", App, ", [{description, \"test\"}, ",
+                                "{vsn, \"", Vsn, "\"}, {applications, [kernel, stdlib]}]}.\n"])},
+             {"src/" ++ App ++ ".erl", iolist_to_binary(["-module(", App, ").\n"])}],
+    {ok, #{tarball := Tarball, outer_checksum := <<Checksum:256/big-unsigned>>}} =
+        r3_hex_tarball:create(Metadata, Files),
+    ok = file:write_file(filename:join(Dir, App ++ "-" ++ binary_to_list(Vsn) ++ ".tar"), Tarball),
+    list_to_binary(io_lib:format("~64.16.0B", [Checksum])).
+
+lookup_package(Name, Vsn) ->
+    {ok, Parsed} = rebar_semver:parse_version(Vsn),
+    ets:lookup(?PACKAGE_TABLE, {Name, Parsed, <<"hexpm">>}).
 
 %% Like the rebar_state:get/3 mock in mock_config/2, with offline mode on.
 mock_offline() ->
