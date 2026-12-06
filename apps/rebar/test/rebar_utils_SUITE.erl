@@ -304,10 +304,17 @@ tup_merge(_Config) ->
     ).
 
 proxy_auth(Config) ->
-    proxy_auth(Config, "http://", "http_proxy"),
-    proxy_auth(Config, "https://", "https_proxy"),
-    proxy_auth(Config, "", "http_proxy"),
-    proxy_auth(Config, "", "https_proxy").
+    %% the proxy is only set up online
+    Offline = os:getenv("REBAR_OFFLINE"),
+    os:unsetenv("REBAR_OFFLINE"),
+    try
+        proxy_auth(Config, "http://", "http_proxy"),
+        proxy_auth(Config, "https://", "https_proxy"),
+        proxy_auth(Config, "", "http_proxy"),
+        proxy_auth(Config, "", "https_proxy")
+    after
+        Offline =:= false orelse os:putenv("REBAR_OFFLINE", Offline)
+    end.
 
 proxy_auth(_Config, Schema, ProxyEnvKey) ->
 	Host = "host:",

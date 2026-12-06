@@ -989,9 +989,16 @@ get_no_proxy() ->
 -compile({nowarn_deprecated_function, [{http_uri, decode, 1}]}).
 
 set_httpc_options() ->
-    httpc:set_options([{ipfamily, inet6fb4}], rebar),
-    set_httpc_options(https_proxy, get_http_vars(https_proxy)),
-    set_httpc_options(proxy, get_http_vars(http_proxy)).
+    case os:getenv("REBAR_OFFLINE") of
+        "1" ->
+            %% The HTTP client isn't started in offline mode: leave the
+            %% proxy variables alone, they may even be invalid on purpose.
+            ok;
+        _ ->
+            httpc:set_options([{ipfamily, inet6fb4}], rebar),
+            set_httpc_options(https_proxy, get_http_vars(https_proxy)),
+            set_httpc_options(proxy, get_http_vars(http_proxy))
+    end.
 
 set_httpc_options(_, []) ->
     ok;
