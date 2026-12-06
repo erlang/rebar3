@@ -19,7 +19,7 @@ all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
           bad_disconnect, resolve_version_bad_checksum,
           badhash_cache_fetch, offline_refuses_other_sources,
           offline_cached, offline_uncached, offline_uncached_fetch,
-          offline_badhash_cache,
+          offline_badhash_cache, offline_bad_tarball_fetch,
           offline_registry_from_cache, offline_registry_missing,
           offline_registry_ignores_mismatch, offline_requirements_to_deps,
           offline_lock_mismatch, offline_prefers_cached_versions,
@@ -121,6 +121,16 @@ init_per_testcase(Name, Config0) when Name =:= offline_cached;
     Pkg = {<<"goodpkg">>, <<"1.0.0">>},
     Config = mock_config(Name, [{good_cache, false}, {pkg, Pkg} | Config0]),
     copy_to_cache(Pkg, Config),
+    mock_offline(),
+    Config;
+init_per_testcase(offline_bad_tarball_fetch=Name, Config0) ->
+    Pkg = {<<"goodpkg">>, <<"1.0.0">>},
+    Config = mock_config(Name, [{good_cache, false}, {pkg, Pkg} | Config0]),
+    copy_to_cache(Pkg, Config),
+    %% as left behind by an interrupted download
+    CachePath = filename:join(?config(cache_dir, Config), <<"goodpkg-1.0.0.tar">>),
+    {ok, Tarball} = file:read_file(CachePath),
+    ok = file:write_file(CachePath, binary:part(Tarball, 0, byte_size(Tarball) div 2)),
     mock_offline(),
     Config;
 init_per_testcase(Name, Config0) when Name =:= offline_uncached;
@@ -230,8 +240,13 @@ badpkg(Config) ->
     CachePath = filename:join(Cache, <<Pkg/binary, "-", Vsn/binary, ".tar">>),
     ETagPath = filename:join(Cache, <<Pkg/binary, "-", Vsn/binary, ".etag">>),
     rebar_pkg_resource:store_etag_in_cache(ETagPath, ?BADPKG_ETAG),
-    ?assertMatch({error, {hex_tarball, {tarball, {inner_checksum_mismatch, _, _}}}},
-                 rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?badpkg_checksum, ?badpkg_checksum, ?config(repo_config, Config)}, State, #{}, false)),
+    Error = rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?badpkg_checksum, ?badpkg_checksum, ?config(repo_config, Config)}, State, #{}, false),
+    ?assertMatch({error, {rebar_pkg_resource,
+                          {bad_tarball, Pkg, Vsn, _, {tarball, {inner_checksum_mismatch, _, _}}}}},
+                 Error),
+    {error, {rebar_pkg_resource, Reason}} = Error,
+    ?assertMatch(<<"Failed to unpack package badpkg-1.0.0 from ", _/binary>>,
+                 unicode:characters_to_binary(rebar_pkg_resource:format_error(Reason))),
     %% The cached/etag files are there for forensic purposes
     ?assert(filelib:is_regular(ETagPath)),
     ?assert(filelib:is_regular(CachePath)).
@@ -378,6 +393,24 @@ offline_badhash_cache(Config) ->
     State = ?config(state, Config),
     ?assertMatch({error, {rebar_pkg_resource, {bad_registry_checksum, _, _, _, _}}},
                  rebar_pkg_resource:download(Tmp, {pkg, Pkg, Vsn, ?bad_checksum, ?bad_checksum, ?config(repo_config, Config)}, State, #{}, true)),
+    ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
+
+%% A cached tarball that can't be unpacked is reported with the package and the
+%% path of the tarball, instead of as an uncaught error.
+offline_bad_tarball_fetch(Config) ->
+    {Pkg,Vsn} = ?config(pkg, Config),
+    State = ?config(state, Config),
+    CachePath = filename:join(?config(cache_dir, Config),
+                              binary_to_list(<<Pkg/binary, "-", Vsn/binary, ".tar">>)),
+    {ok, AppInfo0} = rebar_app_info:new(Pkg, Vsn, ?config(tmp_dir, Config)),
+    AppInfo = rebar_app_info:source(AppInfo0, {pkg, Pkg, Vsn, ?good_checksum, ?good_checksum,
+                                               ?config(repo_config, Config)}),
+    Error = try rebar_fetch:download_source(AppInfo, State) catch throw:E -> E end,
+    ?assertMatch({error, {rebar_pkg_resource, {bad_tarball, Pkg, Vsn, CachePath, _}}}, Error),
+    {error, {rebar_pkg_resource, Reason}} = Error,
+    Message = unicode:characters_to_binary(rebar_pkg_resource:format_error(Reason)),
+    ?assertMatch(<<"Failed to unpack package goodpkg-1.0.0 from ", _/binary>>, Message),
+    ?assertNotEqual(nomatch, binary:match(Message, unicode:characters_to_binary(CachePath))),
     ?assertNot(meck:called(r3_hex_repo, get_tarball, '_')).
 
 %% In offline mode the releases of a package come from its cached tarballs.

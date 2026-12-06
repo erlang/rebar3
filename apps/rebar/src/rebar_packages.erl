@@ -7,6 +7,7 @@
         ,find_highest_matching/5
         ,verify_table/1
         ,format_error/1
+        ,format_tarball_error/1
         ,update_package/3
         ,resolve_version/6]).
 
@@ -415,6 +416,8 @@ unpack_cached(Path) ->
         error:{badmatch, {error, Reason}} -> {error, {unreadable, Reason}}
     end.
 
+%% Formats the reason r3_hex_tarball:unpack/2 failed for.
+-spec format_tarball_error(term()) -> unicode:chardata().
 format_tarball_error({unreadable, Reason}) ->
     file:format_error(Reason);
 format_tarball_error(Reason) ->

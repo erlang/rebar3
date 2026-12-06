@@ -109,6 +109,8 @@ download(TmpDir, Pkg={pkg, Name, Vsn, _OldHash, _Hash, Repo}, State, _ResourceSt
             ?PRV_ERROR({bad_registry_checksum, Name, Vsn, Expected, Found});
         {offline_not_cached, _, _, _} = Reason ->
             ?PRV_ERROR(Reason);
+        {error, {hex_tarball, Reason}} ->
+            ?PRV_ERROR({bad_tarball, Name, Vsn, CachePath, Reason});
         Result ->
             Result
     end.
@@ -134,7 +136,10 @@ format_error({bad_registry_checksum, Name, Vsn, Expected, Found}) ->
 format_error({offline_not_cached, Name, Vsn, CachePath}) ->
     io_lib:format("Package ~ts-~ts is not in the local package cache (~ts) "
                   "and offline mode is enabled.",
-                  [Name, Vsn, CachePath]).
+                  [Name, Vsn, CachePath]);
+format_error({bad_tarball, Name, Vsn, CachePath, Reason}) ->
+    io_lib:format("Failed to unpack package ~ts-~ts from ~ts: ~ts",
+                  [Name, Vsn, CachePath, rebar_packages:format_tarball_error(Reason)]).
 
 %%------------------------------------------------------------------------------
 %% @doc
