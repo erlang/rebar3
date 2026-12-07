@@ -237,9 +237,7 @@ update_package(Name, RepoConfig=#{name := Repo}, State) ->
     ?MODULE:verify_table(State),
     ?DEBUG("Getting definition for package ~ts from repo ~ts",
            [Name, rebar_hex_repos:format_repo(RepoConfig)]),
-    try r3_hex_cli_auth:with_repo(get_package_repo_config(RepoConfig), fun(AuthConfig) ->
-        r3_hex_repo:get_package(AuthConfig, Name)
-    end) of
+    try get_package_verified(Name, get_package_repo_config(RepoConfig), State) of
         {ok, {200, _Headers, Package}} ->
             #{releases := Releases} = Package,
             _ = insert_releases(Name, Releases, Repo, ?PACKAGE_TABLE),
@@ -253,6 +251,17 @@ update_package(Name, RepoConfig=#{name := Repo}, State) ->
         {error, unverified} ->
             ?WARN(unverified_repo_message(), [Repo]),
             fail;
+        {error, {key_lists, Reason}} ->
+            ?WARN("Failed to update package ~ts from repo ~ts, the registry key lists of the "
+                  "repo couldn't be updated: ~ts",
+                  [Name, Repo, rebar_hex_key_lists:format_error(Reason)]),
+            fail;
+        {error, Reason} when Reason =:= untrusted_signature;
+                             Reason =:= untrusted_freshness;
+                             is_tuple(Reason), element(1, Reason) =:= freshness_expired ->
+            ?WARN("Failed to update package ~ts from repo ~ts: ~ts",
+                  [Name, Repo, format_registry_error(Reason)]),
+            fail;
         Error ->
             ?DEBUG("Hex get_package request failed: ~p", [Error]),
             %% TODO: add better log message. r3_hex_core should export a format_error
@@ -263,6 +272,47 @@ update_package(Name, RepoConfig=#{name := Repo}, State) ->
             ?DEBUG("hex_repo:get_package failed for package ~p: ~p", [Name, Exception]),
             fail
     end.
+
+%% A registry file that doesn't verify with the stored key lists is fetched
+%% again after the key lists are updated
+get_package_verified(Name, Config, State) ->
+    case rebar_hex_key_lists:config(Config, State) of
+        {ok, Config1} ->
+            case fetch_package(Name, Config1) of
+                {error, Reason} = Error when Reason =:= untrusted_signature;
+                                             Reason =:= untrusted_freshness ->
+                    case rebar_hex_key_lists:refresh(Config, State) of
+                        {ok, Config2} -> fetch_package(Name, Config2);
+                        {error, _} = KeyListsError -> KeyListsError;
+                        error -> Error
+                    end;
+                Result ->
+                    Result
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+fetch_package(Name, Config) ->
+    r3_hex_cli_auth:with_repo(Config, fun(AuthConfig) ->
+        r3_hex_repo:get_package(AuthConfig, Name)
+    end).
+
+format_registry_error(untrusted_signature) ->
+    "untrusted_signature, the registry file isn't signed by a key from the key lists of the "
+    "repo. A proxy or mirror that changes the file or doesn't serve the key lists of the "
+    "repo causes this";
+format_registry_error(untrusted_freshness) ->
+    "untrusted_freshness, the response has no freshness header that a freshness key of the "
+    "repo signed for this registry file. A proxy or mirror that serves an old registry file "
+    "or doesn't pass on the freshness header causes this";
+format_registry_error({freshness_expired, ExpiresAt}) ->
+    io_lib:format("freshness_expired, the freshness header of the response expired at ~ts "
+                  "and the local time is ~ts. A wrong clock on this machine causes the same "
+                  "error",
+                  [calendar:system_time_to_rfc3339(ExpiresAt, [{offset, "Z"}]),
+                   calendar:system_time_to_rfc3339(erlang:system_time(second),
+                                                   [{offset, "Z"}])]).
 
 get_package_repo_config(RepoConfig=#{mirror_of := _}) ->
     get_package_repo_config(maps:remove(mirror_of, RepoConfig));

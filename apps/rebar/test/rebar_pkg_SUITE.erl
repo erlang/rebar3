@@ -361,6 +361,8 @@ mock_config(Name, Config) ->
 
 
     meck:new(r3_hex_repo, [passthrough]),
+    meck:new(rebar_hex_key_lists, [passthrough]),
+    meck:expect(rebar_hex_key_lists, config, fun(C, _State) -> {ok, C} end),
     meck:expect(r3_hex_repo, get_package,
                 fun(_Config, PkgName) ->
                         Matches = ets:match_object(Tid, {{PkgName,'_'}, '_'}),
@@ -457,6 +459,8 @@ mock_config_oauth(Name, Config) ->
                   end, AllDeps),
 
     meck:new(r3_hex_repo, [passthrough]),
+    meck:new(rebar_hex_key_lists, [passthrough]),
+    meck:expect(rebar_hex_key_lists, config, fun(C, _State) -> {ok, C} end),
     meck:expect(r3_hex_repo, get_package,
                 fun(_Config, PkgName) ->
                         Matches = ets:match_object(Tid, {{PkgName,'_'}, '_'}),
@@ -554,6 +558,8 @@ mock_config_oauth_refresh(Name, Config) ->
                   end, AllDeps),
 
     meck:new(r3_hex_repo, [passthrough]),
+    meck:new(rebar_hex_key_lists, [passthrough]),
+    meck:expect(rebar_hex_key_lists, config, fun(C, _State) -> {ok, C} end),
     meck:expect(r3_hex_repo, get_package,
                 fun(_Config, PkgName) ->
                         Matches = ets:match_object(Tid, {{PkgName,'_'}, '_'}),
