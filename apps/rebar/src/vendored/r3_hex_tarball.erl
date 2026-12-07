@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.20.1, do not edit manually
+%% Vendored from hex_core v0.22.0, do not edit manually
 
 %% @doc
 %% Functions for creating and unpacking Hex tarballs.
@@ -705,20 +705,20 @@ check_inner_checksum({error, _} = Error) ->
     Error;
 check_inner_checksum(#{files := Files} = State) ->
     ChecksumBase16 = maps:get("CHECKSUM", Files),
-    ExpectedChecksum = decode_base16(ChecksumBase16),
-
     Version = maps:get("VERSION", Files),
     MetadataBinary = maps:get("metadata.config", Files),
     Contents = maps:get("contents.tar.gz", Files),
-    ActualChecksum = inner_checksum(Version, MetadataBinary, Contents),
 
-    if
-        byte_size(ExpectedChecksum) /= 32 ->
-            {error, {tarball, invalid_inner_checksum}};
-        ExpectedChecksum == ActualChecksum ->
-            maps:put(inner_checksum, ExpectedChecksum, State);
-        true ->
-            {error, {tarball, {inner_checksum_mismatch, ExpectedChecksum, ActualChecksum}}}
+    case decode_base16(ChecksumBase16) of
+        {ok, <<_:32/binary>> = ExpectedChecksum} ->
+            case inner_checksum(Version, MetadataBinary, Contents) of
+                ExpectedChecksum ->
+                    maps:put(inner_checksum, ExpectedChecksum, State);
+                ActualChecksum ->
+                    {error, {tarball, {inner_checksum_mismatch, ExpectedChecksum, ActualChecksum}}}
+            end;
+        _ ->
+            {error, {tarball, invalid_inner_checksum}}
     end.
 
 %% @private
@@ -1130,8 +1130,16 @@ validate_create_files([], _FilesRoot, Acc) ->
     {ok, lists:reverse(Acc)};
 validate_create_files([File | Rest], FilesRoot, Acc) ->
     case validate_create_file(File, FilesRoot) of
-        {ok, ValidatedFile} -> validate_create_files(Rest, FilesRoot, [ValidatedFile | Acc]);
-        {error, _} = Error -> Error
+        {ok, {ArchiveName, Entry} = ValidatedFile} ->
+            %% The archive root always exists, so a directory named after it
+            %% isn't stored and other entries can't take its name
+            case {archive_path_parts(ArchiveName), Entry} of
+                {[], directory} -> validate_create_files(Rest, FilesRoot, Acc);
+                {[], _} -> {error, {tarball, {unsafe_path, ArchiveName}}};
+                _ -> validate_create_files(Rest, FilesRoot, [ValidatedFile | Acc])
+            end;
+        {error, _} = Error ->
+            Error
     end.
 
 validate_create_file({Filename, Source, Options}, FilesRoot) when is_map(Options) ->
@@ -1766,12 +1774,8 @@ encode_base16(Binary) ->
 
 %% @private
 decode_base16(Base16) ->
-    <<<<(unhex(H) bsl 4 + unhex(L))>> || <<H, L>> <= Base16>>.
-
-%% @private
-unhex(D) when $0 =< D andalso D =< $9 ->
-    D - $0;
-unhex(D) when $a =< D andalso D =< $f ->
-    10 + D - $a;
-unhex(D) when $A =< D andalso D =< $F ->
-    10 + D - $A.
+    try
+        {ok, binary:decode_hex(Base16)}
+    catch
+        error:badarg -> error
+    end.

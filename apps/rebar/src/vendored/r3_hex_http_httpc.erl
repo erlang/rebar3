@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.20.1, do not edit manually
+%% Vendored from hex_core v0.22.0, do not edit manually
 
 %% @doc
 %% httpc-based implementation of {@link r3_hex_http} contract.
@@ -11,6 +11,8 @@
 %%
 %% * `http_options' - a list of HTTP options, defaults to `[]'. See
 %%   {@link httpc:request/5} for a list of available HTTP options. Without
+%%   a `connect_timeout' option a connection attempt fails after 15 seconds,
+%%   and without a `timeout' option a request fails after 5 minutes. Without
 %%   an `{ssl, SslOpts}' option, HTTPS requests verify the server certificate
 %%   against the CA certificates from `public_key:cacerts_get/0', and fail with
 %%   `{error, {cacerts_unavailable, Reason}}' when those can't be loaded,
@@ -20,17 +22,37 @@
 -behaviour(r3_hex_http).
 -export([request/5, request_to_file/6]).
 -ifdef(TEST).
--export([http_options/3]).
+-export([http_options/3, httpc_options/1]).
 -endif.
+
+-define(REDIRECTS, 3).
+-define(CONNECT_TIMEOUT, 15000).
+-define(TIMEOUT, 300000).
 
 %%====================================================================
 %% API functions
 %%====================================================================
 
 request(Method, URI, ReqHeaders, Body, AdapterConfig) when is_binary(URI) ->
+    redirect(Method, URI, ReqHeaders, ?REDIRECTS, fun(URI2, ReqHeaders2) ->
+        do_request(Method, URI2, ReqHeaders2, Body, AdapterConfig)
+    end).
+
+request_to_file(Method, URI, ReqHeaders, Body, Filename, AdapterConfig) when is_binary(URI) ->
+    redirect(Method, URI, ReqHeaders, ?REDIRECTS, fun(URI2, ReqHeaders2) ->
+        do_request_to_file(Method, URI2, ReqHeaders2, Body, Filename, AdapterConfig)
+    end).
+
+%%====================================================================
+%% Internal functions
+%%====================================================================
+
+%% @private
+do_request(Method, URI, ReqHeaders, Body, AdapterConfig) ->
     Profile = maps:get(profile, AdapterConfig, default),
     case http_options(URI, AdapterConfig) of
-        {ok, HTTPOptions} ->
+        {ok, HTTPOptions0} ->
+            HTTPOptions = httpc_options(HTTPOptions0),
             Request = build_request(URI, ReqHeaders, Body),
             case httpc:request(Method, Request, HTTPOptions, [{body_format, binary}], Profile) of
                 {ok, {{_, StatusCode, _}, RespHeaders, RespBody}} ->
@@ -43,10 +65,12 @@ request(Method, URI, ReqHeaders, Body, AdapterConfig) when is_binary(URI) ->
             {error, Reason}
     end.
 
-request_to_file(Method, URI, ReqHeaders, Body, Filename, AdapterConfig) when is_binary(URI) ->
+%% @private
+do_request_to_file(Method, URI, ReqHeaders, Body, Filename, AdapterConfig) ->
     Profile = maps:get(profile, AdapterConfig, default),
     case http_options(URI, AdapterConfig) of
-        {ok, HTTPOptions} ->
+        {ok, HTTPOptions0} ->
+            HTTPOptions = httpc_options(HTTPOptions0),
             Request = build_request(URI, ReqHeaders, Body),
             case
                 httpc:request(
@@ -66,9 +90,85 @@ request_to_file(Method, URI, ReqHeaders, Body, Filename, AdapterConfig) when is_
             {error, Reason}
     end.
 
-%%====================================================================
-%% Internal functions
-%%====================================================================
+%% @private
+%% Follows the redirect of a GET request, at most `Redirects' times. The
+%% response to any other method is returned as it is, so a request body is
+%% sent to the URI of the request only.
+redirect(Method, URI, ReqHeaders, Redirects, Request) ->
+    case Request(URI, ReqHeaders) of
+        {ok, Response} ->
+            case redirect_location(Method, URI, Response) of
+                {ok, Location} when Redirects > 0 ->
+                    ReqHeaders2 = redirect_headers(ReqHeaders, URI, Location),
+                    redirect(Method, Location, ReqHeaders2, Redirects - 1, Request);
+                {ok, _Location} ->
+                    {error, too_many_redirects};
+                error ->
+                    {ok, Response}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% @private
+redirect_location(get, URI, Response) ->
+    Status = element(1, Response),
+    RespHeaders = element(2, Response),
+    case lists:member(Status, [301, 302, 303, 307, 308]) of
+        true ->
+            case maps:find(<<"location">>, RespHeaders) of
+                {ok, Location} ->
+                    case uri_string:resolve(Location, URI) of
+                        Resolved when is_binary(Resolved) -> {ok, Resolved};
+                        _ -> error
+                    end;
+                error ->
+                    error
+            end;
+        false ->
+            error
+    end;
+redirect_location(_Method, _URI, _Response) ->
+    error.
+
+%% @private
+%% Credentials are sent to the scheme, host and port of the request only.
+redirect_headers(ReqHeaders, URI, Location) ->
+    case origin(URI) =:= origin(Location) of
+        true ->
+            ReqHeaders;
+        false ->
+            maps:filter(
+                fun(Name, _Value) ->
+                    not lists:member(string:lowercase(Name), [
+                        <<"authorization">>, <<"x-hex-otp">>
+                    ])
+                end,
+                ReqHeaders
+            )
+    end.
+
+%% @private
+origin(URI) ->
+    case uri_string:parse(URI) of
+        #{scheme := Scheme0, host := Host} = Parsed ->
+            Scheme = string:lowercase(Scheme0),
+            {Scheme, string:lowercase(Host), maps:get(port, Parsed, default_port(Scheme))};
+        _ ->
+            URI
+    end.
+
+%% @private
+default_port(<<"https">>) -> 443;
+default_port(<<"http">>) -> 80;
+default_port(_Scheme) -> undefined.
+
+%% @private
+httpc_options(HTTPOptions0) ->
+    HTTPOptions = [{autoredirect, false} | proplists:delete(autoredirect, HTTPOptions0)],
+    Defaults = [{connect_timeout, ?CONNECT_TIMEOUT}, {timeout, ?TIMEOUT}],
+    HTTPOptions ++
+        [Default || {Key, _} = Default <- Defaults, not proplists:is_defined(Key, HTTPOptions)].
 
 %% @private
 %% httpc streams 200/206 responses as messages and returns non-2xx as

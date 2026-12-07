@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.20.1, do not edit manually
+%% Vendored from hex_core v0.22.0, do not edit manually
 
 %% -*- coding: utf-8 -*-
 %% % this file is @generated
@@ -20,6 +20,8 @@
 -export([find_msg_def/1, fetch_msg_def/1]).
 -export([find_enum_def/1, fetch_enum_def/1]).
 -export([enum_symbol_by_value/2, enum_value_by_symbol/2]).
+-export([enum_symbol_by_value_KeyAlgorithm/1, enum_value_by_symbol_KeyAlgorithm/1]).
+-export([enum_symbol_by_value_KeyStatus/1, enum_value_by_symbol_KeyStatus/1]).
 -export([get_service_names/0]).
 -export([get_service_def/1]).
 -export([get_rpc_names/1]).
@@ -51,18 +53,52 @@
 
 
 %% enumerated types
-
--export_type([]).
+-type 'KeyAlgorithm'() :: 'KEY_ALGORITHM_UNSPECIFIED' | 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384'.
+-type 'KeyStatus'() :: 'KEY_STATUS_UNSPECIFIED' | 'KEY_ACTIVE' | 'KEY_RETIRING' | 'KEY_REVOKED'.
+-export_type(['KeyAlgorithm'/0, 'KeyStatus'/0]).
 
 %% message types
 -type 'Signed'() ::
       #{payload                 => iodata(),        % = 1, required
-        signature               => iodata()         % = 2, optional
+        signature               => iodata(),        % = 2, optional
+        signatures              => ['Signature'()]  % = 3, repeated
        }.
 
--export_type(['Signed'/0]).
--type '$msg_name'() :: 'Signed'.
--type '$msg'() :: 'Signed'().
+-type 'Signature'() ::
+      #{key_id                  => iodata(),        % = 1, required
+        signature               => iodata()         % = 2, required
+       }.
+
+-type 'SignedKeys'() ::
+      #{payload                 => iodata(),        % = 1, required
+        signatures              => ['Signature'()]  % = 2, repeated
+       }.
+
+-type 'SigningKeys'() ::
+      #{version                 => non_neg_integer(), % = 1, required, 64 bits
+        expires_at              => integer(),       % = 2, required, 64 bits
+        signing_keys            => ['Key'()],       % = 3, repeated
+        freshness_keys          => ['Key'()]        % = 4, repeated
+       }.
+
+-type 'IntermediateKeys'() ::
+      #{version                 => non_neg_integer(), % = 1, required, 64 bits
+        expires_at              => integer(),       % = 2, required, 64 bits
+        intermediate_keys       => ['Key'()],       % = 3, repeated
+        root_keys               => ['Key'()],       % = 4, repeated
+        min_signing_keys_version => non_neg_integer() % = 5, optional, 64 bits
+       }.
+
+-type 'Key'() ::
+      #{algorithm               => 'KEY_ALGORITHM_UNSPECIFIED' | 'KEY_ALGORITHM_ECDSA_P256_SHA256' | 'KEY_ALGORITHM_ECDSA_P384_SHA384' | integer(), % = 1, optional, enum KeyAlgorithm
+        public_key              => iodata(),        % = 2, required
+        status                  => 'KEY_STATUS_UNSPECIFIED' | 'KEY_ACTIVE' | 'KEY_RETIRING' | 'KEY_REVOKED' | integer(), % = 3, optional, enum KeyStatus
+        retires_at              => integer()        % = 4, optional, 64 bits
+       }.
+
+-export_type(['Signed'/0, 'Signature'/0, 'SignedKeys'/0, 'SigningKeys'/0, 'IntermediateKeys'/0, 'Key'/0]).
+-type '$msg_name'() :: 'Signed' | 'Signature' | 'SignedKeys' | 'SigningKeys' | 'IntermediateKeys' | 'Key'.
+-type '$msg'() :: 'Signed'() | 'Signature'() | 'SignedKeys'() | 'SigningKeys'() | 'IntermediateKeys'() | 'Key'().
 -export_type(['$msg_name'/0, '$msg'/0]).
 
 -if(?OTP_RELEASE >= 24).
@@ -78,7 +114,14 @@ encode_msg(Msg, MsgName) when is_atom(MsgName) -> encode_msg(Msg, MsgName, []).
 encode_msg(Msg, MsgName, Opts) ->
     verify_msg(Msg, MsgName, Opts),
     TrUserData = proplists:get_value(user_data, Opts),
-    case MsgName of 'Signed' -> encode_msg_Signed(id(Msg, TrUserData), TrUserData) end.
+    case MsgName of
+        'Signed' -> encode_msg_Signed(id(Msg, TrUserData), TrUserData);
+        'Signature' -> encode_msg_Signature(id(Msg, TrUserData), TrUserData);
+        'SignedKeys' -> encode_msg_SignedKeys(id(Msg, TrUserData), TrUserData);
+        'SigningKeys' -> encode_msg_SigningKeys(id(Msg, TrUserData), TrUserData);
+        'IntermediateKeys' -> encode_msg_IntermediateKeys(id(Msg, TrUserData), TrUserData);
+        'Key' -> encode_msg_Key(id(Msg, TrUserData), TrUserData)
+    end.
 
 
 encode_msg_Signed(Msg, TrUserData) -> encode_msg_Signed(Msg, <<>>, TrUserData).
@@ -86,10 +129,184 @@ encode_msg_Signed(Msg, TrUserData) -> encode_msg_Signed(Msg, <<>>, TrUserData).
 
 encode_msg_Signed(#{payload := F1} = M, Bin, TrUserData) ->
     B1 = begin TrF1 = id(F1, TrUserData), e_type_bytes(TrF1, <<Bin/binary, 10>>, TrUserData) end,
+    B2 = case M of
+             #{signature := F2} -> begin TrF2 = id(F2, TrUserData), e_type_bytes(TrF2, <<B1/binary, 18>>, TrUserData) end;
+             _ -> B1
+         end,
     case M of
-        #{signature := F2} -> begin TrF2 = id(F2, TrUserData), e_type_bytes(TrF2, <<B1/binary, 18>>, TrUserData) end;
+        #{signatures := F3} ->
+            TrF3 = id(F3, TrUserData),
+            if TrF3 == [] -> B2;
+               true -> e_field_Signed_signatures(TrF3, B2, TrUserData)
+            end;
+        _ -> B2
+    end.
+
+encode_msg_Signature(Msg, TrUserData) -> encode_msg_Signature(Msg, <<>>, TrUserData).
+
+
+encode_msg_Signature(#{key_id := F1, signature := F2}, Bin, TrUserData) ->
+    B1 = begin TrF1 = id(F1, TrUserData), e_type_bytes(TrF1, <<Bin/binary, 10>>, TrUserData) end,
+    begin TrF2 = id(F2, TrUserData), e_type_bytes(TrF2, <<B1/binary, 18>>, TrUserData) end.
+
+encode_msg_SignedKeys(Msg, TrUserData) -> encode_msg_SignedKeys(Msg, <<>>, TrUserData).
+
+
+encode_msg_SignedKeys(#{payload := F1} = M, Bin, TrUserData) ->
+    B1 = begin TrF1 = id(F1, TrUserData), e_type_bytes(TrF1, <<Bin/binary, 10>>, TrUserData) end,
+    case M of
+        #{signatures := F2} ->
+            TrF2 = id(F2, TrUserData),
+            if TrF2 == [] -> B1;
+               true -> e_field_SignedKeys_signatures(TrF2, B1, TrUserData)
+            end;
         _ -> B1
     end.
+
+encode_msg_SigningKeys(Msg, TrUserData) -> encode_msg_SigningKeys(Msg, <<>>, TrUserData).
+
+
+encode_msg_SigningKeys(#{version := F1, expires_at := F2} = M, Bin, TrUserData) ->
+    B1 = begin TrF1 = id(F1, TrUserData), e_varint(TrF1, <<Bin/binary, 8>>, TrUserData) end,
+    B2 = begin TrF2 = id(F2, TrUserData), e_type_int64(TrF2, <<B1/binary, 16>>, TrUserData) end,
+    B3 = case M of
+             #{signing_keys := F3} ->
+                 TrF3 = id(F3, TrUserData),
+                 if TrF3 == [] -> B2;
+                    true -> e_field_SigningKeys_signing_keys(TrF3, B2, TrUserData)
+                 end;
+             _ -> B2
+         end,
+    case M of
+        #{freshness_keys := F4} ->
+            TrF4 = id(F4, TrUserData),
+            if TrF4 == [] -> B3;
+               true -> e_field_SigningKeys_freshness_keys(TrF4, B3, TrUserData)
+            end;
+        _ -> B3
+    end.
+
+encode_msg_IntermediateKeys(Msg, TrUserData) -> encode_msg_IntermediateKeys(Msg, <<>>, TrUserData).
+
+
+encode_msg_IntermediateKeys(#{version := F1, expires_at := F2} = M, Bin, TrUserData) ->
+    B1 = begin TrF1 = id(F1, TrUserData), e_varint(TrF1, <<Bin/binary, 8>>, TrUserData) end,
+    B2 = begin TrF2 = id(F2, TrUserData), e_type_int64(TrF2, <<B1/binary, 16>>, TrUserData) end,
+    B3 = case M of
+             #{intermediate_keys := F3} ->
+                 TrF3 = id(F3, TrUserData),
+                 if TrF3 == [] -> B2;
+                    true -> e_field_IntermediateKeys_intermediate_keys(TrF3, B2, TrUserData)
+                 end;
+             _ -> B2
+         end,
+    B4 = case M of
+             #{root_keys := F4} ->
+                 TrF4 = id(F4, TrUserData),
+                 if TrF4 == [] -> B3;
+                    true -> e_field_IntermediateKeys_root_keys(TrF4, B3, TrUserData)
+                 end;
+             _ -> B3
+         end,
+    case M of
+        #{min_signing_keys_version := F5} -> begin TrF5 = id(F5, TrUserData), e_varint(TrF5, <<B4/binary, 40>>, TrUserData) end;
+        _ -> B4
+    end.
+
+encode_msg_Key(Msg, TrUserData) -> encode_msg_Key(Msg, <<>>, TrUserData).
+
+
+encode_msg_Key(#{public_key := F2} = M, Bin, TrUserData) ->
+    B1 = case M of
+             #{algorithm := F1} -> begin TrF1 = id(F1, TrUserData), e_enum_KeyAlgorithm(TrF1, <<Bin/binary, 8>>, TrUserData) end;
+             _ -> Bin
+         end,
+    B2 = begin TrF2 = id(F2, TrUserData), e_type_bytes(TrF2, <<B1/binary, 18>>, TrUserData) end,
+    B3 = case M of
+             #{status := F3} -> begin TrF3 = id(F3, TrUserData), e_enum_KeyStatus(TrF3, <<B2/binary, 24>>, TrUserData) end;
+             _ -> B2
+         end,
+    case M of
+        #{retires_at := F4} -> begin TrF4 = id(F4, TrUserData), e_type_int64(TrF4, <<B3/binary, 32>>, TrUserData) end;
+        _ -> B3
+    end.
+
+e_mfield_Signed_signatures(Msg, Bin, TrUserData) ->
+    SubBin = encode_msg_Signature(Msg, <<>>, TrUserData),
+    Bin2 = e_varint(byte_size(SubBin), Bin),
+    <<Bin2/binary, SubBin/binary>>.
+
+e_field_Signed_signatures([Elem | Rest], Bin, TrUserData) ->
+    Bin2 = <<Bin/binary, 26>>,
+    Bin3 = e_mfield_Signed_signatures(id(Elem, TrUserData), Bin2, TrUserData),
+    e_field_Signed_signatures(Rest, Bin3, TrUserData);
+e_field_Signed_signatures([], Bin, _TrUserData) -> Bin.
+
+e_mfield_SignedKeys_signatures(Msg, Bin, TrUserData) ->
+    SubBin = encode_msg_Signature(Msg, <<>>, TrUserData),
+    Bin2 = e_varint(byte_size(SubBin), Bin),
+    <<Bin2/binary, SubBin/binary>>.
+
+e_field_SignedKeys_signatures([Elem | Rest], Bin, TrUserData) ->
+    Bin2 = <<Bin/binary, 18>>,
+    Bin3 = e_mfield_SignedKeys_signatures(id(Elem, TrUserData), Bin2, TrUserData),
+    e_field_SignedKeys_signatures(Rest, Bin3, TrUserData);
+e_field_SignedKeys_signatures([], Bin, _TrUserData) -> Bin.
+
+e_mfield_SigningKeys_signing_keys(Msg, Bin, TrUserData) ->
+    SubBin = encode_msg_Key(Msg, <<>>, TrUserData),
+    Bin2 = e_varint(byte_size(SubBin), Bin),
+    <<Bin2/binary, SubBin/binary>>.
+
+e_field_SigningKeys_signing_keys([Elem | Rest], Bin, TrUserData) ->
+    Bin2 = <<Bin/binary, 26>>,
+    Bin3 = e_mfield_SigningKeys_signing_keys(id(Elem, TrUserData), Bin2, TrUserData),
+    e_field_SigningKeys_signing_keys(Rest, Bin3, TrUserData);
+e_field_SigningKeys_signing_keys([], Bin, _TrUserData) -> Bin.
+
+e_mfield_SigningKeys_freshness_keys(Msg, Bin, TrUserData) ->
+    SubBin = encode_msg_Key(Msg, <<>>, TrUserData),
+    Bin2 = e_varint(byte_size(SubBin), Bin),
+    <<Bin2/binary, SubBin/binary>>.
+
+e_field_SigningKeys_freshness_keys([Elem | Rest], Bin, TrUserData) ->
+    Bin2 = <<Bin/binary, 34>>,
+    Bin3 = e_mfield_SigningKeys_freshness_keys(id(Elem, TrUserData), Bin2, TrUserData),
+    e_field_SigningKeys_freshness_keys(Rest, Bin3, TrUserData);
+e_field_SigningKeys_freshness_keys([], Bin, _TrUserData) -> Bin.
+
+e_mfield_IntermediateKeys_intermediate_keys(Msg, Bin, TrUserData) ->
+    SubBin = encode_msg_Key(Msg, <<>>, TrUserData),
+    Bin2 = e_varint(byte_size(SubBin), Bin),
+    <<Bin2/binary, SubBin/binary>>.
+
+e_field_IntermediateKeys_intermediate_keys([Elem | Rest], Bin, TrUserData) ->
+    Bin2 = <<Bin/binary, 26>>,
+    Bin3 = e_mfield_IntermediateKeys_intermediate_keys(id(Elem, TrUserData), Bin2, TrUserData),
+    e_field_IntermediateKeys_intermediate_keys(Rest, Bin3, TrUserData);
+e_field_IntermediateKeys_intermediate_keys([], Bin, _TrUserData) -> Bin.
+
+e_mfield_IntermediateKeys_root_keys(Msg, Bin, TrUserData) ->
+    SubBin = encode_msg_Key(Msg, <<>>, TrUserData),
+    Bin2 = e_varint(byte_size(SubBin), Bin),
+    <<Bin2/binary, SubBin/binary>>.
+
+e_field_IntermediateKeys_root_keys([Elem | Rest], Bin, TrUserData) ->
+    Bin2 = <<Bin/binary, 34>>,
+    Bin3 = e_mfield_IntermediateKeys_root_keys(id(Elem, TrUserData), Bin2, TrUserData),
+    e_field_IntermediateKeys_root_keys(Rest, Bin3, TrUserData);
+e_field_IntermediateKeys_root_keys([], Bin, _TrUserData) -> Bin.
+
+e_enum_KeyAlgorithm('KEY_ALGORITHM_UNSPECIFIED', Bin, _TrUserData) -> <<Bin/binary, 0>>;
+e_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P256_SHA256', Bin, _TrUserData) -> <<Bin/binary, 1>>;
+e_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P384_SHA384', Bin, _TrUserData) -> <<Bin/binary, 2>>;
+e_enum_KeyAlgorithm(V, Bin, _TrUserData) -> e_varint(V, Bin).
+
+e_enum_KeyStatus('KEY_STATUS_UNSPECIFIED', Bin, _TrUserData) -> <<Bin/binary, 0>>;
+e_enum_KeyStatus('KEY_ACTIVE', Bin, _TrUserData) -> <<Bin/binary, 1>>;
+e_enum_KeyStatus('KEY_RETIRING', Bin, _TrUserData) -> <<Bin/binary, 2>>;
+e_enum_KeyStatus('KEY_REVOKED', Bin, _TrUserData) -> <<Bin/binary, 3>>;
+e_enum_KeyStatus(V, Bin, _TrUserData) -> e_varint(V, Bin).
 
 -compile({nowarn_unused_function,e_type_sint/3}).
 e_type_sint(Value, Bin, _TrUserData) when Value >= 0 -> e_varint(Value * 2, Bin);
@@ -213,68 +430,465 @@ decode_msg_1_catch(Bin, MsgName, TrUserData) ->
     end.
 -endif.
 
-decode_msg_2_doit('Signed', Bin, TrUserData) -> id(decode_msg_Signed(Bin, TrUserData), TrUserData).
+decode_msg_2_doit('Signed', Bin, TrUserData) -> id(decode_msg_Signed(Bin, TrUserData), TrUserData);
+decode_msg_2_doit('Signature', Bin, TrUserData) -> id(decode_msg_Signature(Bin, TrUserData), TrUserData);
+decode_msg_2_doit('SignedKeys', Bin, TrUserData) -> id(decode_msg_SignedKeys(Bin, TrUserData), TrUserData);
+decode_msg_2_doit('SigningKeys', Bin, TrUserData) -> id(decode_msg_SigningKeys(Bin, TrUserData), TrUserData);
+decode_msg_2_doit('IntermediateKeys', Bin, TrUserData) -> id(decode_msg_IntermediateKeys(Bin, TrUserData), TrUserData);
+decode_msg_2_doit('Key', Bin, TrUserData) -> id(decode_msg_Key(Bin, TrUserData), TrUserData).
 
 
 
-decode_msg_Signed(Bin, TrUserData) -> dfp_read_field_def_Signed(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), TrUserData).
+decode_msg_Signed(Bin, TrUserData) -> dfp_read_field_def_Signed(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), id([], TrUserData), TrUserData).
 
-dfp_read_field_def_Signed(<<10, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> d_field_Signed_payload(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
-dfp_read_field_def_Signed(<<18, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> d_field_Signed_signature(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
-dfp_read_field_def_Signed(<<>>, 0, 0, _, F@_1, F@_2, _) ->
+dfp_read_field_def_Signed(<<10, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> d_field_Signed_payload(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData);
+dfp_read_field_def_Signed(<<18, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> d_field_Signed_signature(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData);
+dfp_read_field_def_Signed(<<26, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> d_field_Signed_signatures(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData);
+dfp_read_field_def_Signed(<<>>, 0, 0, _, F@_1, F@_2, R1, TrUserData) ->
     S1 = #{payload => F@_1},
-    if F@_2 == '$undef' -> S1;
-       true -> S1#{signature => F@_2}
+    S2 = if F@_2 == '$undef' -> S1;
+            true -> S1#{signature => F@_2}
+         end,
+    if R1 == '$undef' -> S2;
+       true -> S2#{signatures => lists_reverse(R1, TrUserData)}
     end;
-dfp_read_field_def_Signed(Other, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dg_read_field_def_Signed(Other, Z1, Z2, F, F@_1, F@_2, TrUserData).
+dfp_read_field_def_Signed(Other, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> dg_read_field_def_Signed(Other, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData).
 
-dg_read_field_def_Signed(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 32 - 7 -> dg_read_field_def_Signed(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
-dg_read_field_def_Signed(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, TrUserData) ->
+dg_read_field_def_Signed(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, TrUserData) when N < 32 - 7 -> dg_read_field_def_Signed(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, TrUserData);
+dg_read_field_def_Signed(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, F@_3, TrUserData) ->
     Key = X bsl N + Acc,
     case Key of
-        10 -> d_field_Signed_payload(Rest, 0, 0, 0, F@_1, F@_2, TrUserData);
-        18 -> d_field_Signed_signature(Rest, 0, 0, 0, F@_1, F@_2, TrUserData);
+        10 -> d_field_Signed_payload(Rest, 0, 0, 0, F@_1, F@_2, F@_3, TrUserData);
+        18 -> d_field_Signed_signature(Rest, 0, 0, 0, F@_1, F@_2, F@_3, TrUserData);
+        26 -> d_field_Signed_signatures(Rest, 0, 0, 0, F@_1, F@_2, F@_3, TrUserData);
         _ ->
             case Key band 7 of
-                0 -> skip_varint_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
-                1 -> skip_64_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
-                2 -> skip_length_delimited_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
-                3 -> skip_group_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
-                5 -> skip_32_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData)
+                0 -> skip_varint_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, TrUserData);
+                1 -> skip_64_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, TrUserData);
+                2 -> skip_length_delimited_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, TrUserData);
+                3 -> skip_group_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, TrUserData);
+                5 -> skip_32_Signed(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, TrUserData)
             end
     end;
-dg_read_field_def_Signed(<<>>, 0, 0, _, F@_1, F@_2, _) ->
+dg_read_field_def_Signed(<<>>, 0, 0, _, F@_1, F@_2, R1, TrUserData) ->
     S1 = #{payload => F@_1},
-    if F@_2 == '$undef' -> S1;
-       true -> S1#{signature => F@_2}
+    S2 = if F@_2 == '$undef' -> S1;
+            true -> S1#{signature => F@_2}
+         end,
+    if R1 == '$undef' -> S2;
+       true -> S2#{signatures => lists_reverse(R1, TrUserData)}
     end.
 
-d_field_Signed_payload(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> d_field_Signed_payload(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
-d_field_Signed_payload(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, TrUserData) ->
+d_field_Signed_payload(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, TrUserData) when N < 57 -> d_field_Signed_payload(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, TrUserData);
+d_field_Signed_payload(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, F@_3, TrUserData) ->
     {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bytes:Len/binary, Rest2/binary>> = Rest, Bytes2 = binary:copy(Bytes), {id(Bytes2, TrUserData), Rest2} end,
-    dfp_read_field_def_Signed(RestF, 0, 0, F, NewFValue, F@_2, TrUserData).
+    dfp_read_field_def_Signed(RestF, 0, 0, F, NewFValue, F@_2, F@_3, TrUserData).
 
-d_field_Signed_signature(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> d_field_Signed_signature(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
-d_field_Signed_signature(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, TrUserData) ->
+d_field_Signed_signature(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, TrUserData) when N < 57 -> d_field_Signed_signature(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, TrUserData);
+d_field_Signed_signature(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, F@_3, TrUserData) ->
     {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bytes:Len/binary, Rest2/binary>> = Rest, Bytes2 = binary:copy(Bytes), {id(Bytes2, TrUserData), Rest2} end,
-    dfp_read_field_def_Signed(RestF, 0, 0, F, F@_1, NewFValue, TrUserData).
+    dfp_read_field_def_Signed(RestF, 0, 0, F, F@_1, NewFValue, F@_3, TrUserData).
 
-skip_varint_Signed(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> skip_varint_Signed(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
-skip_varint_Signed(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_Signed(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+d_field_Signed_signatures(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, TrUserData) when N < 57 -> d_field_Signed_signatures(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, TrUserData);
+d_field_Signed_signatures(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, Prev, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Signature(Bs, TrUserData), TrUserData), Rest2} end,
+    dfp_read_field_def_Signed(RestF, 0, 0, F, F@_1, F@_2, cons(NewFValue, Prev, TrUserData), TrUserData).
 
-skip_length_delimited_Signed(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> skip_length_delimited_Signed(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
-skip_length_delimited_Signed(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) ->
+skip_varint_Signed(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> skip_varint_Signed(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData);
+skip_varint_Signed(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> dfp_read_field_def_Signed(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData).
+
+skip_length_delimited_Signed(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, TrUserData) when N < 57 -> skip_length_delimited_Signed(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, TrUserData);
+skip_length_delimited_Signed(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, TrUserData) ->
     Length = X bsl N + Acc,
     <<_:Length/binary, Rest2/binary>> = Rest,
-    dfp_read_field_def_Signed(Rest2, 0, 0, F, F@_1, F@_2, TrUserData).
+    dfp_read_field_def_Signed(Rest2, 0, 0, F, F@_1, F@_2, F@_3, TrUserData).
 
-skip_group_Signed(Bin, _, Z2, FNum, F@_1, F@_2, TrUserData) ->
+skip_group_Signed(Bin, _, Z2, FNum, F@_1, F@_2, F@_3, TrUserData) ->
     {_, Rest} = read_group(Bin, FNum),
-    dfp_read_field_def_Signed(Rest, 0, Z2, FNum, F@_1, F@_2, TrUserData).
+    dfp_read_field_def_Signed(Rest, 0, Z2, FNum, F@_1, F@_2, F@_3, TrUserData).
 
-skip_32_Signed(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_Signed(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+skip_32_Signed(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> dfp_read_field_def_Signed(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData).
 
-skip_64_Signed(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_Signed(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+skip_64_Signed(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData) -> dfp_read_field_def_Signed(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, TrUserData).
+
+decode_msg_Signature(Bin, TrUserData) -> dfp_read_field_def_Signature(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), TrUserData).
+
+dfp_read_field_def_Signature(<<10, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> d_field_Signature_key_id(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
+dfp_read_field_def_Signature(<<18, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> d_field_Signature_signature(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
+dfp_read_field_def_Signature(<<>>, 0, 0, _, F@_1, F@_2, _) -> #{key_id => F@_1, signature => F@_2};
+dfp_read_field_def_Signature(Other, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dg_read_field_def_Signature(Other, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+dg_read_field_def_Signature(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 32 - 7 -> dg_read_field_def_Signature(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+dg_read_field_def_Signature(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, TrUserData) ->
+    Key = X bsl N + Acc,
+    case Key of
+        10 -> d_field_Signature_key_id(Rest, 0, 0, 0, F@_1, F@_2, TrUserData);
+        18 -> d_field_Signature_signature(Rest, 0, 0, 0, F@_1, F@_2, TrUserData);
+        _ ->
+            case Key band 7 of
+                0 -> skip_varint_Signature(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                1 -> skip_64_Signature(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                2 -> skip_length_delimited_Signature(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                3 -> skip_group_Signature(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                5 -> skip_32_Signature(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData)
+            end
+    end;
+dg_read_field_def_Signature(<<>>, 0, 0, _, F@_1, F@_2, _) -> #{key_id => F@_1, signature => F@_2}.
+
+d_field_Signature_key_id(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> d_field_Signature_key_id(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+d_field_Signature_key_id(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bytes:Len/binary, Rest2/binary>> = Rest, Bytes2 = binary:copy(Bytes), {id(Bytes2, TrUserData), Rest2} end,
+    dfp_read_field_def_Signature(RestF, 0, 0, F, NewFValue, F@_2, TrUserData).
+
+d_field_Signature_signature(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> d_field_Signature_signature(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+d_field_Signature_signature(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bytes:Len/binary, Rest2/binary>> = Rest, Bytes2 = binary:copy(Bytes), {id(Bytes2, TrUserData), Rest2} end,
+    dfp_read_field_def_Signature(RestF, 0, 0, F, F@_1, NewFValue, TrUserData).
+
+skip_varint_Signature(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> skip_varint_Signature(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
+skip_varint_Signature(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_Signature(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+skip_length_delimited_Signature(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> skip_length_delimited_Signature(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+skip_length_delimited_Signature(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) ->
+    Length = X bsl N + Acc,
+    <<_:Length/binary, Rest2/binary>> = Rest,
+    dfp_read_field_def_Signature(Rest2, 0, 0, F, F@_1, F@_2, TrUserData).
+
+skip_group_Signature(Bin, _, Z2, FNum, F@_1, F@_2, TrUserData) ->
+    {_, Rest} = read_group(Bin, FNum),
+    dfp_read_field_def_Signature(Rest, 0, Z2, FNum, F@_1, F@_2, TrUserData).
+
+skip_32_Signature(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_Signature(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+skip_64_Signature(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_Signature(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+decode_msg_SignedKeys(Bin, TrUserData) -> dfp_read_field_def_SignedKeys(Bin, 0, 0, 0, id('$undef', TrUserData), id([], TrUserData), TrUserData).
+
+dfp_read_field_def_SignedKeys(<<10, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> d_field_SignedKeys_payload(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
+dfp_read_field_def_SignedKeys(<<18, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> d_field_SignedKeys_signatures(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
+dfp_read_field_def_SignedKeys(<<>>, 0, 0, _, F@_1, R1, TrUserData) ->
+    S1 = #{payload => F@_1},
+    if R1 == '$undef' -> S1;
+       true -> S1#{signatures => lists_reverse(R1, TrUserData)}
+    end;
+dfp_read_field_def_SignedKeys(Other, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dg_read_field_def_SignedKeys(Other, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+dg_read_field_def_SignedKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 32 - 7 -> dg_read_field_def_SignedKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+dg_read_field_def_SignedKeys(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, TrUserData) ->
+    Key = X bsl N + Acc,
+    case Key of
+        10 -> d_field_SignedKeys_payload(Rest, 0, 0, 0, F@_1, F@_2, TrUserData);
+        18 -> d_field_SignedKeys_signatures(Rest, 0, 0, 0, F@_1, F@_2, TrUserData);
+        _ ->
+            case Key band 7 of
+                0 -> skip_varint_SignedKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                1 -> skip_64_SignedKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                2 -> skip_length_delimited_SignedKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                3 -> skip_group_SignedKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData);
+                5 -> skip_32_SignedKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, TrUserData)
+            end
+    end;
+dg_read_field_def_SignedKeys(<<>>, 0, 0, _, F@_1, R1, TrUserData) ->
+    S1 = #{payload => F@_1},
+    if R1 == '$undef' -> S1;
+       true -> S1#{signatures => lists_reverse(R1, TrUserData)}
+    end.
+
+d_field_SignedKeys_payload(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> d_field_SignedKeys_payload(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+d_field_SignedKeys_payload(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bytes:Len/binary, Rest2/binary>> = Rest, Bytes2 = binary:copy(Bytes), {id(Bytes2, TrUserData), Rest2} end,
+    dfp_read_field_def_SignedKeys(RestF, 0, 0, F, NewFValue, F@_2, TrUserData).
+
+d_field_SignedKeys_signatures(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> d_field_SignedKeys_signatures(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+d_field_SignedKeys_signatures(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, Prev, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Signature(Bs, TrUserData), TrUserData), Rest2} end,
+    dfp_read_field_def_SignedKeys(RestF, 0, 0, F, F@_1, cons(NewFValue, Prev, TrUserData), TrUserData).
+
+skip_varint_SignedKeys(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> skip_varint_SignedKeys(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData);
+skip_varint_SignedKeys(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_SignedKeys(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+skip_length_delimited_SignedKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) when N < 57 -> skip_length_delimited_SignedKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, TrUserData);
+skip_length_delimited_SignedKeys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, TrUserData) ->
+    Length = X bsl N + Acc,
+    <<_:Length/binary, Rest2/binary>> = Rest,
+    dfp_read_field_def_SignedKeys(Rest2, 0, 0, F, F@_1, F@_2, TrUserData).
+
+skip_group_SignedKeys(Bin, _, Z2, FNum, F@_1, F@_2, TrUserData) ->
+    {_, Rest} = read_group(Bin, FNum),
+    dfp_read_field_def_SignedKeys(Rest, 0, Z2, FNum, F@_1, F@_2, TrUserData).
+
+skip_32_SignedKeys(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_SignedKeys(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+skip_64_SignedKeys(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, TrUserData) -> dfp_read_field_def_SignedKeys(Rest, Z1, Z2, F, F@_1, F@_2, TrUserData).
+
+decode_msg_SigningKeys(Bin, TrUserData) -> dfp_read_field_def_SigningKeys(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), id([], TrUserData), id([], TrUserData), TrUserData).
+
+dfp_read_field_def_SigningKeys(<<8, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_SigningKeys_version(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_SigningKeys(<<16, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_SigningKeys_expires_at(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_SigningKeys(<<26, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_SigningKeys_signing_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_SigningKeys(<<34, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_SigningKeys_freshness_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_SigningKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, TrUserData) ->
+    S1 = #{version => F@_1, expires_at => F@_2},
+    S2 = if R1 == '$undef' -> S1;
+            true -> S1#{signing_keys => lists_reverse(R1, TrUserData)}
+         end,
+    if R2 == '$undef' -> S2;
+       true -> S2#{freshness_keys => lists_reverse(R2, TrUserData)}
+    end;
+dfp_read_field_def_SigningKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dg_read_field_def_SigningKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+dg_read_field_def_SigningKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 32 - 7 -> dg_read_field_def_SigningKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dg_read_field_def_SigningKeys(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+    Key = X bsl N + Acc,
+    case Key of
+        8 -> d_field_SigningKeys_version(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        16 -> d_field_SigningKeys_expires_at(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        26 -> d_field_SigningKeys_signing_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        34 -> d_field_SigningKeys_freshness_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        _ ->
+            case Key band 7 of
+                0 -> skip_varint_SigningKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                1 -> skip_64_SigningKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                2 -> skip_length_delimited_SigningKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                3 -> skip_group_SigningKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                5 -> skip_32_SigningKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData)
+            end
+    end;
+dg_read_field_def_SigningKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, TrUserData) ->
+    S1 = #{version => F@_1, expires_at => F@_2},
+    S2 = if R1 == '$undef' -> S1;
+            true -> S1#{signing_keys => lists_reverse(R1, TrUserData)}
+         end,
+    if R2 == '$undef' -> S2;
+       true -> S2#{freshness_keys => lists_reverse(R2, TrUserData)}
+    end.
+
+d_field_SigningKeys_version(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_SigningKeys_version(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_SigningKeys_version(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, F@_3, F@_4, TrUserData) ->
+    {NewFValue, RestF} = {id((X bsl N + Acc) band 18446744073709551615, TrUserData), Rest},
+    dfp_read_field_def_SigningKeys(RestF, 0, 0, F, NewFValue, F@_2, F@_3, F@_4, TrUserData).
+
+d_field_SigningKeys_expires_at(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_SigningKeys_expires_at(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_SigningKeys_expires_at(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, F@_3, F@_4, TrUserData) ->
+    {NewFValue, RestF} = {begin <<Res:64/signed-native>> = <<(X bsl N + Acc):64/unsigned-native>>, id(Res, TrUserData) end, Rest},
+    dfp_read_field_def_SigningKeys(RestF, 0, 0, F, F@_1, NewFValue, F@_3, F@_4, TrUserData).
+
+d_field_SigningKeys_signing_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_SigningKeys_signing_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_SigningKeys_signing_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, Prev, F@_4, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Key(Bs, TrUserData), TrUserData), Rest2} end,
+    dfp_read_field_def_SigningKeys(RestF, 0, 0, F, F@_1, F@_2, cons(NewFValue, Prev, TrUserData), F@_4, TrUserData).
+
+d_field_SigningKeys_freshness_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_SigningKeys_freshness_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_SigningKeys_freshness_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, Prev, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Key(Bs, TrUserData), TrUserData), Rest2} end,
+    dfp_read_field_def_SigningKeys(RestF, 0, 0, F, F@_1, F@_2, F@_3, cons(NewFValue, Prev, TrUserData), TrUserData).
+
+skip_varint_SigningKeys(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> skip_varint_SigningKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+skip_varint_SigningKeys(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_SigningKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_length_delimited_SigningKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> skip_length_delimited_SigningKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+skip_length_delimited_SigningKeys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+    Length = X bsl N + Acc,
+    <<_:Length/binary, Rest2/binary>> = Rest,
+    dfp_read_field_def_SigningKeys(Rest2, 0, 0, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_group_SigningKeys(Bin, _, Z2, FNum, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+    {_, Rest} = read_group(Bin, FNum),
+    dfp_read_field_def_SigningKeys(Rest, 0, Z2, FNum, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_32_SigningKeys(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_SigningKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_64_SigningKeys(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_SigningKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+decode_msg_IntermediateKeys(Bin, TrUserData) -> dfp_read_field_def_IntermediateKeys(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), id([], TrUserData), id([], TrUserData), id('$undef', TrUserData), TrUserData).
+
+dfp_read_field_def_IntermediateKeys(<<8, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_version(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<16, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_expires_at(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<26, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_intermediate_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<34, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_root_keys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<40, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> d_field_IntermediateKeys_min_signing_keys_version(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dfp_read_field_def_IntermediateKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, F@_5, TrUserData) ->
+    S1 = #{version => F@_1, expires_at => F@_2},
+    S2 = if R1 == '$undef' -> S1;
+            true -> S1#{intermediate_keys => lists_reverse(R1, TrUserData)}
+         end,
+    S3 = if R2 == '$undef' -> S2;
+            true -> S2#{root_keys => lists_reverse(R2, TrUserData)}
+         end,
+    if F@_5 == '$undef' -> S3;
+       true -> S3#{min_signing_keys_version => F@_5}
+    end;
+dfp_read_field_def_IntermediateKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dg_read_field_def_IntermediateKeys(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+dg_read_field_def_IntermediateKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 32 - 7 -> dg_read_field_def_IntermediateKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+dg_read_field_def_IntermediateKeys(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
+    Key = X bsl N + Acc,
+    case Key of
+        8 -> d_field_IntermediateKeys_version(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        16 -> d_field_IntermediateKeys_expires_at(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        26 -> d_field_IntermediateKeys_intermediate_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        34 -> d_field_IntermediateKeys_root_keys(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        40 -> d_field_IntermediateKeys_min_signing_keys_version(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+        _ ->
+            case Key band 7 of
+                0 -> skip_varint_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                1 -> skip_64_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                2 -> skip_length_delimited_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                3 -> skip_group_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+                5 -> skip_32_IntermediateKeys(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData)
+            end
+    end;
+dg_read_field_def_IntermediateKeys(<<>>, 0, 0, _, F@_1, F@_2, R1, R2, F@_5, TrUserData) ->
+    S1 = #{version => F@_1, expires_at => F@_2},
+    S2 = if R1 == '$undef' -> S1;
+            true -> S1#{intermediate_keys => lists_reverse(R1, TrUserData)}
+         end,
+    S3 = if R2 == '$undef' -> S2;
+            true -> S2#{root_keys => lists_reverse(R2, TrUserData)}
+         end,
+    if F@_5 == '$undef' -> S3;
+       true -> S3#{min_signing_keys_version => F@_5}
+    end.
+
+d_field_IntermediateKeys_version(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> d_field_IntermediateKeys_version(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_version(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
+    {NewFValue, RestF} = {id((X bsl N + Acc) band 18446744073709551615, TrUserData), Rest},
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, NewFValue, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+d_field_IntermediateKeys_expires_at(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> d_field_IntermediateKeys_expires_at(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_expires_at(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, F@_3, F@_4, F@_5, TrUserData) ->
+    {NewFValue, RestF} = {begin <<Res:64/signed-native>> = <<(X bsl N + Acc):64/unsigned-native>>, id(Res, TrUserData) end, Rest},
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, NewFValue, F@_3, F@_4, F@_5, TrUserData).
+
+d_field_IntermediateKeys_intermediate_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 ->
+    d_field_IntermediateKeys_intermediate_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_intermediate_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, Prev, F@_4, F@_5, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Key(Bs, TrUserData), TrUserData), Rest2} end,
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, cons(NewFValue, Prev, TrUserData), F@_4, F@_5, TrUserData).
+
+d_field_IntermediateKeys_root_keys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> d_field_IntermediateKeys_root_keys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_root_keys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, Prev, F@_5, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bs:Len/binary, Rest2/binary>> = Rest, {id(decode_msg_Key(Bs, TrUserData), TrUserData), Rest2} end,
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, F@_3, cons(NewFValue, Prev, TrUserData), F@_5, TrUserData).
+
+d_field_IntermediateKeys_min_signing_keys_version(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 ->
+    d_field_IntermediateKeys_min_signing_keys_version(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+d_field_IntermediateKeys_min_signing_keys_version(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, _, TrUserData) ->
+    {NewFValue, RestF} = {id((X bsl N + Acc) band 18446744073709551615, TrUserData), Rest},
+    dfp_read_field_def_IntermediateKeys(RestF, 0, 0, F, F@_1, F@_2, F@_3, F@_4, NewFValue, TrUserData).
+
+skip_varint_IntermediateKeys(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> skip_varint_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+skip_varint_IntermediateKeys(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+skip_length_delimited_IntermediateKeys(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) when N < 57 -> skip_length_delimited_IntermediateKeys(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData);
+skip_length_delimited_IntermediateKeys(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
+    Length = X bsl N + Acc,
+    <<_:Length/binary, Rest2/binary>> = Rest,
+    dfp_read_field_def_IntermediateKeys(Rest2, 0, 0, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+skip_group_IntermediateKeys(Bin, _, Z2, FNum, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) ->
+    {_, Rest} = read_group(Bin, FNum),
+    dfp_read_field_def_IntermediateKeys(Rest, 0, Z2, FNum, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+skip_32_IntermediateKeys(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+skip_64_IntermediateKeys(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData) -> dfp_read_field_def_IntermediateKeys(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, F@_5, TrUserData).
+
+decode_msg_Key(Bin, TrUserData) -> dfp_read_field_def_Key(Bin, 0, 0, 0, id('$undef', TrUserData), id('$undef', TrUserData), id('$undef', TrUserData), id('$undef', TrUserData), TrUserData).
+
+dfp_read_field_def_Key(<<8, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_Key_algorithm(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_Key(<<18, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_Key_public_key(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_Key(<<24, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_Key_status(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_Key(<<32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> d_field_Key_retires_at(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dfp_read_field_def_Key(<<>>, 0, 0, _, F@_1, F@_2, F@_3, F@_4, _) ->
+    S1 = #{public_key => F@_2},
+    S2 = if F@_1 == '$undef' -> S1;
+            true -> S1#{algorithm => F@_1}
+         end,
+    S3 = if F@_3 == '$undef' -> S2;
+            true -> S2#{status => F@_3}
+         end,
+    if F@_4 == '$undef' -> S3;
+       true -> S3#{retires_at => F@_4}
+    end;
+dfp_read_field_def_Key(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dg_read_field_def_Key(Other, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+dg_read_field_def_Key(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 32 - 7 -> dg_read_field_def_Key(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+dg_read_field_def_Key(<<0:1, X:7, Rest/binary>>, N, Acc, _, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+    Key = X bsl N + Acc,
+    case Key of
+        8 -> d_field_Key_algorithm(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        18 -> d_field_Key_public_key(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        24 -> d_field_Key_status(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        32 -> d_field_Key_retires_at(Rest, 0, 0, 0, F@_1, F@_2, F@_3, F@_4, TrUserData);
+        _ ->
+            case Key band 7 of
+                0 -> skip_varint_Key(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                1 -> skip_64_Key(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                2 -> skip_length_delimited_Key(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                3 -> skip_group_Key(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData);
+                5 -> skip_32_Key(Rest, 0, 0, Key bsr 3, F@_1, F@_2, F@_3, F@_4, TrUserData)
+            end
+    end;
+dg_read_field_def_Key(<<>>, 0, 0, _, F@_1, F@_2, F@_3, F@_4, _) ->
+    S1 = #{public_key => F@_2},
+    S2 = if F@_1 == '$undef' -> S1;
+            true -> S1#{algorithm => F@_1}
+         end,
+    S3 = if F@_3 == '$undef' -> S2;
+            true -> S2#{status => F@_3}
+         end,
+    if F@_4 == '$undef' -> S3;
+       true -> S3#{retires_at => F@_4}
+    end.
+
+d_field_Key_algorithm(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_Key_algorithm(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_Key_algorithm(<<0:1, X:7, Rest/binary>>, N, Acc, F, _, F@_2, F@_3, F@_4, TrUserData) ->
+    {NewFValue, RestF} = {id(d_enum_KeyAlgorithm(begin <<Res:32/signed-native>> = <<(X bsl N + Acc):32/unsigned-native>>, id(Res, TrUserData) end), TrUserData), Rest},
+    dfp_read_field_def_Key(RestF, 0, 0, F, NewFValue, F@_2, F@_3, F@_4, TrUserData).
+
+d_field_Key_public_key(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_Key_public_key(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_Key_public_key(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, _, F@_3, F@_4, TrUserData) ->
+    {NewFValue, RestF} = begin Len = X bsl N + Acc, <<Bytes:Len/binary, Rest2/binary>> = Rest, Bytes2 = binary:copy(Bytes), {id(Bytes2, TrUserData), Rest2} end,
+    dfp_read_field_def_Key(RestF, 0, 0, F, F@_1, NewFValue, F@_3, F@_4, TrUserData).
+
+d_field_Key_status(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_Key_status(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_Key_status(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, _, F@_4, TrUserData) ->
+    {NewFValue, RestF} = {id(d_enum_KeyStatus(begin <<Res:32/signed-native>> = <<(X bsl N + Acc):32/unsigned-native>>, id(Res, TrUserData) end), TrUserData), Rest},
+    dfp_read_field_def_Key(RestF, 0, 0, F, F@_1, F@_2, NewFValue, F@_4, TrUserData).
+
+d_field_Key_retires_at(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> d_field_Key_retires_at(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+d_field_Key_retires_at(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, _, TrUserData) ->
+    {NewFValue, RestF} = {begin <<Res:64/signed-native>> = <<(X bsl N + Acc):64/unsigned-native>>, id(Res, TrUserData) end, Rest},
+    dfp_read_field_def_Key(RestF, 0, 0, F, F@_1, F@_2, F@_3, NewFValue, TrUserData).
+
+skip_varint_Key(<<1:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> skip_varint_Key(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+skip_varint_Key(<<0:1, _:7, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_Key(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_length_delimited_Key(<<1:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) when N < 57 -> skip_length_delimited_Key(Rest, N + 7, X bsl N + Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData);
+skip_length_delimited_Key(<<0:1, X:7, Rest/binary>>, N, Acc, F, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+    Length = X bsl N + Acc,
+    <<_:Length/binary, Rest2/binary>> = Rest,
+    dfp_read_field_def_Key(Rest2, 0, 0, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_group_Key(Bin, _, Z2, FNum, F@_1, F@_2, F@_3, F@_4, TrUserData) ->
+    {_, Rest} = read_group(Bin, FNum),
+    dfp_read_field_def_Key(Rest, 0, Z2, FNum, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_32_Key(<<_:32, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_Key(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+skip_64_Key(<<_:64, Rest/binary>>, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData) -> dfp_read_field_def_Key(Rest, Z1, Z2, F, F@_1, F@_2, F@_3, F@_4, TrUserData).
+
+d_enum_KeyAlgorithm(0) -> 'KEY_ALGORITHM_UNSPECIFIED';
+d_enum_KeyAlgorithm(1) -> 'KEY_ALGORITHM_ECDSA_P256_SHA256';
+d_enum_KeyAlgorithm(2) -> 'KEY_ALGORITHM_ECDSA_P384_SHA384';
+d_enum_KeyAlgorithm(V) -> V.
+
+d_enum_KeyStatus(0) -> 'KEY_STATUS_UNSPECIFIED';
+d_enum_KeyStatus(1) -> 'KEY_ACTIVE';
+d_enum_KeyStatus(2) -> 'KEY_RETIRING';
+d_enum_KeyStatus(3) -> 'KEY_REVOKED';
+d_enum_KeyStatus(V) -> V.
 
 read_group(Bin, FieldNum) ->
     {NumBytes, EndTagLen} = read_gr_b(Bin, 0, 0, 0, 0, FieldNum),
@@ -338,15 +952,97 @@ merge_msgs(Prev, New, MsgName) when is_atom(MsgName) -> merge_msgs(Prev, New, Ms
 
 merge_msgs(Prev, New, MsgName, Opts) ->
     TrUserData = proplists:get_value(user_data, Opts),
-    case MsgName of 'Signed' -> merge_msg_Signed(Prev, New, TrUserData) end.
+    case MsgName of
+        'Signed' -> merge_msg_Signed(Prev, New, TrUserData);
+        'Signature' -> merge_msg_Signature(Prev, New, TrUserData);
+        'SignedKeys' -> merge_msg_SignedKeys(Prev, New, TrUserData);
+        'SigningKeys' -> merge_msg_SigningKeys(Prev, New, TrUserData);
+        'IntermediateKeys' -> merge_msg_IntermediateKeys(Prev, New, TrUserData);
+        'Key' -> merge_msg_Key(Prev, New, TrUserData)
+    end.
 
 -compile({nowarn_unused_function,merge_msg_Signed/3}).
-merge_msg_Signed(#{} = PMsg, #{payload := NFpayload} = NMsg, _) ->
+merge_msg_Signed(#{} = PMsg, #{payload := NFpayload} = NMsg, TrUserData) ->
+    S1 = #{payload => NFpayload},
+    S2 = case {PMsg, NMsg} of
+             {_, #{signature := NFsignature}} -> S1#{signature => NFsignature};
+             {#{signature := PFsignature}, _} -> S1#{signature => PFsignature};
+             _ -> S1
+         end,
+    case {PMsg, NMsg} of
+        {#{signatures := PFsignatures}, #{signatures := NFsignatures}} -> S2#{signatures => 'erlang_++'(PFsignatures, NFsignatures, TrUserData)};
+        {_, #{signatures := NFsignatures}} -> S2#{signatures => NFsignatures};
+        {#{signatures := PFsignatures}, _} -> S2#{signatures => PFsignatures};
+        {_, _} -> S2
+    end.
+
+-compile({nowarn_unused_function,merge_msg_Signature/3}).
+merge_msg_Signature(#{}, #{key_id := NFkey_id, signature := NFsignature}, _) -> #{key_id => NFkey_id, signature => NFsignature}.
+
+-compile({nowarn_unused_function,merge_msg_SignedKeys/3}).
+merge_msg_SignedKeys(#{} = PMsg, #{payload := NFpayload} = NMsg, TrUserData) ->
     S1 = #{payload => NFpayload},
     case {PMsg, NMsg} of
-        {_, #{signature := NFsignature}} -> S1#{signature => NFsignature};
-        {#{signature := PFsignature}, _} -> S1#{signature => PFsignature};
-        _ -> S1
+        {#{signatures := PFsignatures}, #{signatures := NFsignatures}} -> S1#{signatures => 'erlang_++'(PFsignatures, NFsignatures, TrUserData)};
+        {_, #{signatures := NFsignatures}} -> S1#{signatures => NFsignatures};
+        {#{signatures := PFsignatures}, _} -> S1#{signatures => PFsignatures};
+        {_, _} -> S1
+    end.
+
+-compile({nowarn_unused_function,merge_msg_SigningKeys/3}).
+merge_msg_SigningKeys(#{} = PMsg, #{version := NFversion, expires_at := NFexpires_at} = NMsg, TrUserData) ->
+    S1 = #{version => NFversion, expires_at => NFexpires_at},
+    S2 = case {PMsg, NMsg} of
+             {#{signing_keys := PFsigning_keys}, #{signing_keys := NFsigning_keys}} -> S1#{signing_keys => 'erlang_++'(PFsigning_keys, NFsigning_keys, TrUserData)};
+             {_, #{signing_keys := NFsigning_keys}} -> S1#{signing_keys => NFsigning_keys};
+             {#{signing_keys := PFsigning_keys}, _} -> S1#{signing_keys => PFsigning_keys};
+             {_, _} -> S1
+         end,
+    case {PMsg, NMsg} of
+        {#{freshness_keys := PFfreshness_keys}, #{freshness_keys := NFfreshness_keys}} -> S2#{freshness_keys => 'erlang_++'(PFfreshness_keys, NFfreshness_keys, TrUserData)};
+        {_, #{freshness_keys := NFfreshness_keys}} -> S2#{freshness_keys => NFfreshness_keys};
+        {#{freshness_keys := PFfreshness_keys}, _} -> S2#{freshness_keys => PFfreshness_keys};
+        {_, _} -> S2
+    end.
+
+-compile({nowarn_unused_function,merge_msg_IntermediateKeys/3}).
+merge_msg_IntermediateKeys(#{} = PMsg, #{version := NFversion, expires_at := NFexpires_at} = NMsg, TrUserData) ->
+    S1 = #{version => NFversion, expires_at => NFexpires_at},
+    S2 = case {PMsg, NMsg} of
+             {#{intermediate_keys := PFintermediate_keys}, #{intermediate_keys := NFintermediate_keys}} -> S1#{intermediate_keys => 'erlang_++'(PFintermediate_keys, NFintermediate_keys, TrUserData)};
+             {_, #{intermediate_keys := NFintermediate_keys}} -> S1#{intermediate_keys => NFintermediate_keys};
+             {#{intermediate_keys := PFintermediate_keys}, _} -> S1#{intermediate_keys => PFintermediate_keys};
+             {_, _} -> S1
+         end,
+    S3 = case {PMsg, NMsg} of
+             {#{root_keys := PFroot_keys}, #{root_keys := NFroot_keys}} -> S2#{root_keys => 'erlang_++'(PFroot_keys, NFroot_keys, TrUserData)};
+             {_, #{root_keys := NFroot_keys}} -> S2#{root_keys => NFroot_keys};
+             {#{root_keys := PFroot_keys}, _} -> S2#{root_keys => PFroot_keys};
+             {_, _} -> S2
+         end,
+    case {PMsg, NMsg} of
+        {_, #{min_signing_keys_version := NFmin_signing_keys_version}} -> S3#{min_signing_keys_version => NFmin_signing_keys_version};
+        {#{min_signing_keys_version := PFmin_signing_keys_version}, _} -> S3#{min_signing_keys_version => PFmin_signing_keys_version};
+        _ -> S3
+    end.
+
+-compile({nowarn_unused_function,merge_msg_Key/3}).
+merge_msg_Key(#{} = PMsg, #{public_key := NFpublic_key} = NMsg, _) ->
+    S1 = #{public_key => NFpublic_key},
+    S2 = case {PMsg, NMsg} of
+             {_, #{algorithm := NFalgorithm}} -> S1#{algorithm => NFalgorithm};
+             {#{algorithm := PFalgorithm}, _} -> S1#{algorithm => PFalgorithm};
+             _ -> S1
+         end,
+    S3 = case {PMsg, NMsg} of
+             {_, #{status := NFstatus}} -> S2#{status => NFstatus};
+             {#{status := PFstatus}, _} -> S2#{status => PFstatus};
+             _ -> S2
+         end,
+    case {PMsg, NMsg} of
+        {_, #{retires_at := NFretires_at}} -> S3#{retires_at => NFretires_at};
+        {#{retires_at := PFretires_at}, _} -> S3#{retires_at => PFretires_at};
+        _ -> S3
     end.
 
 
@@ -356,6 +1052,11 @@ verify_msg(Msg, MsgName, Opts) ->
     TrUserData = proplists:get_value(user_data, Opts),
     case MsgName of
         'Signed' -> v_msg_Signed(Msg, [MsgName], TrUserData);
+        'Signature' -> v_msg_Signature(Msg, [MsgName], TrUserData);
+        'SignedKeys' -> v_msg_SignedKeys(Msg, [MsgName], TrUserData);
+        'SigningKeys' -> v_msg_SigningKeys(Msg, [MsgName], TrUserData);
+        'IntermediateKeys' -> v_msg_IntermediateKeys(Msg, [MsgName], TrUserData);
+        'Key' -> v_msg_Key(Msg, [MsgName], TrUserData);
         _ -> mk_type_error(not_a_known_message, Msg, [])
     end.
 
@@ -368,14 +1069,197 @@ v_msg_Signed(#{payload := F1} = M, Path, TrUserData) ->
         #{signature := F2} -> v_type_bytes(F2, [signature | Path], TrUserData);
         _ -> ok
     end,
+    case M of
+        #{signatures := F3} ->
+            if is_list(F3) ->
+                   _ = [v_submsg_Signature(Elem, [signatures | Path], TrUserData) || Elem <- F3],
+                   ok;
+               true -> mk_type_error({invalid_list_of, {msg, 'Signature'}}, F3, [signatures | Path])
+            end;
+        _ -> ok
+    end,
     lists:foreach(fun (payload) -> ok;
                       (signature) -> ok;
+                      (signatures) -> ok;
                       (OtherKey) -> mk_type_error({extraneous_key, OtherKey}, M, Path)
                   end,
                   maps:keys(M)),
     ok;
 v_msg_Signed(M, Path, _TrUserData) when is_map(M) -> mk_type_error({missing_fields, [payload] -- maps:keys(M), 'Signed'}, M, Path);
 v_msg_Signed(X, Path, _TrUserData) -> mk_type_error({expected_msg, 'Signed'}, X, Path).
+
+-compile({nowarn_unused_function,v_submsg_Signature/3}).
+-dialyzer({nowarn_function,v_submsg_Signature/3}).
+v_submsg_Signature(Msg, Path, TrUserData) -> v_msg_Signature(Msg, Path, TrUserData).
+
+-compile({nowarn_unused_function,v_msg_Signature/3}).
+-dialyzer({nowarn_function,v_msg_Signature/3}).
+v_msg_Signature(#{key_id := F1, signature := F2} = M, Path, TrUserData) ->
+    v_type_bytes(F1, [key_id | Path], TrUserData),
+    v_type_bytes(F2, [signature | Path], TrUserData),
+    lists:foreach(fun (key_id) -> ok;
+                      (signature) -> ok;
+                      (OtherKey) -> mk_type_error({extraneous_key, OtherKey}, M, Path)
+                  end,
+                  maps:keys(M)),
+    ok;
+v_msg_Signature(M, Path, _TrUserData) when is_map(M) -> mk_type_error({missing_fields, [key_id, signature] -- maps:keys(M), 'Signature'}, M, Path);
+v_msg_Signature(X, Path, _TrUserData) -> mk_type_error({expected_msg, 'Signature'}, X, Path).
+
+-compile({nowarn_unused_function,v_msg_SignedKeys/3}).
+-dialyzer({nowarn_function,v_msg_SignedKeys/3}).
+v_msg_SignedKeys(#{payload := F1} = M, Path, TrUserData) ->
+    v_type_bytes(F1, [payload | Path], TrUserData),
+    case M of
+        #{signatures := F2} ->
+            if is_list(F2) ->
+                   _ = [v_submsg_Signature(Elem, [signatures | Path], TrUserData) || Elem <- F2],
+                   ok;
+               true -> mk_type_error({invalid_list_of, {msg, 'Signature'}}, F2, [signatures | Path])
+            end;
+        _ -> ok
+    end,
+    lists:foreach(fun (payload) -> ok;
+                      (signatures) -> ok;
+                      (OtherKey) -> mk_type_error({extraneous_key, OtherKey}, M, Path)
+                  end,
+                  maps:keys(M)),
+    ok;
+v_msg_SignedKeys(M, Path, _TrUserData) when is_map(M) -> mk_type_error({missing_fields, [payload] -- maps:keys(M), 'SignedKeys'}, M, Path);
+v_msg_SignedKeys(X, Path, _TrUserData) -> mk_type_error({expected_msg, 'SignedKeys'}, X, Path).
+
+-compile({nowarn_unused_function,v_msg_SigningKeys/3}).
+-dialyzer({nowarn_function,v_msg_SigningKeys/3}).
+v_msg_SigningKeys(#{version := F1, expires_at := F2} = M, Path, TrUserData) ->
+    v_type_uint64(F1, [version | Path], TrUserData),
+    v_type_int64(F2, [expires_at | Path], TrUserData),
+    case M of
+        #{signing_keys := F3} ->
+            if is_list(F3) ->
+                   _ = [v_submsg_Key(Elem, [signing_keys | Path], TrUserData) || Elem <- F3],
+                   ok;
+               true -> mk_type_error({invalid_list_of, {msg, 'Key'}}, F3, [signing_keys | Path])
+            end;
+        _ -> ok
+    end,
+    case M of
+        #{freshness_keys := F4} ->
+            if is_list(F4) ->
+                   _ = [v_submsg_Key(Elem, [freshness_keys | Path], TrUserData) || Elem <- F4],
+                   ok;
+               true -> mk_type_error({invalid_list_of, {msg, 'Key'}}, F4, [freshness_keys | Path])
+            end;
+        _ -> ok
+    end,
+    lists:foreach(fun (version) -> ok;
+                      (expires_at) -> ok;
+                      (signing_keys) -> ok;
+                      (freshness_keys) -> ok;
+                      (OtherKey) -> mk_type_error({extraneous_key, OtherKey}, M, Path)
+                  end,
+                  maps:keys(M)),
+    ok;
+v_msg_SigningKeys(M, Path, _TrUserData) when is_map(M) -> mk_type_error({missing_fields, [version, expires_at] -- maps:keys(M), 'SigningKeys'}, M, Path);
+v_msg_SigningKeys(X, Path, _TrUserData) -> mk_type_error({expected_msg, 'SigningKeys'}, X, Path).
+
+-compile({nowarn_unused_function,v_msg_IntermediateKeys/3}).
+-dialyzer({nowarn_function,v_msg_IntermediateKeys/3}).
+v_msg_IntermediateKeys(#{version := F1, expires_at := F2} = M, Path, TrUserData) ->
+    v_type_uint64(F1, [version | Path], TrUserData),
+    v_type_int64(F2, [expires_at | Path], TrUserData),
+    case M of
+        #{intermediate_keys := F3} ->
+            if is_list(F3) ->
+                   _ = [v_submsg_Key(Elem, [intermediate_keys | Path], TrUserData) || Elem <- F3],
+                   ok;
+               true -> mk_type_error({invalid_list_of, {msg, 'Key'}}, F3, [intermediate_keys | Path])
+            end;
+        _ -> ok
+    end,
+    case M of
+        #{root_keys := F4} ->
+            if is_list(F4) ->
+                   _ = [v_submsg_Key(Elem, [root_keys | Path], TrUserData) || Elem <- F4],
+                   ok;
+               true -> mk_type_error({invalid_list_of, {msg, 'Key'}}, F4, [root_keys | Path])
+            end;
+        _ -> ok
+    end,
+    case M of
+        #{min_signing_keys_version := F5} -> v_type_uint64(F5, [min_signing_keys_version | Path], TrUserData);
+        _ -> ok
+    end,
+    lists:foreach(fun (version) -> ok;
+                      (expires_at) -> ok;
+                      (intermediate_keys) -> ok;
+                      (root_keys) -> ok;
+                      (min_signing_keys_version) -> ok;
+                      (OtherKey) -> mk_type_error({extraneous_key, OtherKey}, M, Path)
+                  end,
+                  maps:keys(M)),
+    ok;
+v_msg_IntermediateKeys(M, Path, _TrUserData) when is_map(M) -> mk_type_error({missing_fields, [version, expires_at] -- maps:keys(M), 'IntermediateKeys'}, M, Path);
+v_msg_IntermediateKeys(X, Path, _TrUserData) -> mk_type_error({expected_msg, 'IntermediateKeys'}, X, Path).
+
+-compile({nowarn_unused_function,v_submsg_Key/3}).
+-dialyzer({nowarn_function,v_submsg_Key/3}).
+v_submsg_Key(Msg, Path, TrUserData) -> v_msg_Key(Msg, Path, TrUserData).
+
+-compile({nowarn_unused_function,v_msg_Key/3}).
+-dialyzer({nowarn_function,v_msg_Key/3}).
+v_msg_Key(#{public_key := F2} = M, Path, TrUserData) ->
+    case M of
+        #{algorithm := F1} -> v_enum_KeyAlgorithm(F1, [algorithm | Path], TrUserData);
+        _ -> ok
+    end,
+    v_type_bytes(F2, [public_key | Path], TrUserData),
+    case M of
+        #{status := F3} -> v_enum_KeyStatus(F3, [status | Path], TrUserData);
+        _ -> ok
+    end,
+    case M of
+        #{retires_at := F4} -> v_type_int64(F4, [retires_at | Path], TrUserData);
+        _ -> ok
+    end,
+    lists:foreach(fun (algorithm) -> ok;
+                      (public_key) -> ok;
+                      (status) -> ok;
+                      (retires_at) -> ok;
+                      (OtherKey) -> mk_type_error({extraneous_key, OtherKey}, M, Path)
+                  end,
+                  maps:keys(M)),
+    ok;
+v_msg_Key(M, Path, _TrUserData) when is_map(M) -> mk_type_error({missing_fields, [public_key] -- maps:keys(M), 'Key'}, M, Path);
+v_msg_Key(X, Path, _TrUserData) -> mk_type_error({expected_msg, 'Key'}, X, Path).
+
+-compile({nowarn_unused_function,v_enum_KeyAlgorithm/3}).
+-dialyzer({nowarn_function,v_enum_KeyAlgorithm/3}).
+v_enum_KeyAlgorithm('KEY_ALGORITHM_UNSPECIFIED', _Path, _TrUserData) -> ok;
+v_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P256_SHA256', _Path, _TrUserData) -> ok;
+v_enum_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P384_SHA384', _Path, _TrUserData) -> ok;
+v_enum_KeyAlgorithm(V, _Path, _TrUserData) when -2147483648 =< V, V =< 2147483647, is_integer(V) -> ok;
+v_enum_KeyAlgorithm(X, Path, _TrUserData) -> mk_type_error({invalid_enum, 'KeyAlgorithm'}, X, Path).
+
+-compile({nowarn_unused_function,v_enum_KeyStatus/3}).
+-dialyzer({nowarn_function,v_enum_KeyStatus/3}).
+v_enum_KeyStatus('KEY_STATUS_UNSPECIFIED', _Path, _TrUserData) -> ok;
+v_enum_KeyStatus('KEY_ACTIVE', _Path, _TrUserData) -> ok;
+v_enum_KeyStatus('KEY_RETIRING', _Path, _TrUserData) -> ok;
+v_enum_KeyStatus('KEY_REVOKED', _Path, _TrUserData) -> ok;
+v_enum_KeyStatus(V, _Path, _TrUserData) when -2147483648 =< V, V =< 2147483647, is_integer(V) -> ok;
+v_enum_KeyStatus(X, Path, _TrUserData) -> mk_type_error({invalid_enum, 'KeyStatus'}, X, Path).
+
+-compile({nowarn_unused_function,v_type_int64/3}).
+-dialyzer({nowarn_function,v_type_int64/3}).
+v_type_int64(N, _Path, _TrUserData) when is_integer(N), -9223372036854775808 =< N, N =< 9223372036854775807 -> ok;
+v_type_int64(N, Path, _TrUserData) when is_integer(N) -> mk_type_error({value_out_of_range, int64, signed, 64}, N, Path);
+v_type_int64(X, Path, _TrUserData) -> mk_type_error({bad_integer, int64, signed, 64}, X, Path).
+
+-compile({nowarn_unused_function,v_type_uint64/3}).
+-dialyzer({nowarn_function,v_type_uint64/3}).
+v_type_uint64(N, _Path, _TrUserData) when is_integer(N), 0 =< N, N =< 18446744073709551615 -> ok;
+v_type_uint64(N, Path, _TrUserData) when is_integer(N) -> mk_type_error({value_out_of_range, uint64, unsigned, 64}, N, Path);
+v_type_uint64(X, Path, _TrUserData) -> mk_type_error({bad_integer, uint64, unsigned, 64}, X, Path).
 
 -compile({nowarn_unused_function,v_type_bytes/3}).
 -dialyzer({nowarn_function,v_type_bytes/3}).
@@ -420,19 +1304,43 @@ cons(Elem, Acc, _TrUserData) -> [Elem | Acc].
 'erlang_++'(A, B, _TrUserData) -> A ++ B.
 
 
-get_msg_defs() -> [{{msg, 'Signed'}, [#{name => payload, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []}, #{name => signature, fnum => 2, rnum => 3, type => bytes, occurrence => optional, opts => []}]}].
+get_msg_defs() ->
+    [{{enum, 'KeyAlgorithm'}, [{'KEY_ALGORITHM_UNSPECIFIED', 0}, {'KEY_ALGORITHM_ECDSA_P256_SHA256', 1}, {'KEY_ALGORITHM_ECDSA_P384_SHA384', 2}]},
+     {{enum, 'KeyStatus'}, [{'KEY_STATUS_UNSPECIFIED', 0}, {'KEY_ACTIVE', 1}, {'KEY_RETIRING', 2}, {'KEY_REVOKED', 3}]},
+     {{msg, 'Signed'},
+      [#{name => payload, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []},
+       #{name => signature, fnum => 2, rnum => 3, type => bytes, occurrence => optional, opts => []},
+       #{name => signatures, fnum => 3, rnum => 4, type => {msg, 'Signature'}, occurrence => repeated, opts => []}]},
+     {{msg, 'Signature'}, [#{name => key_id, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []}, #{name => signature, fnum => 2, rnum => 3, type => bytes, occurrence => required, opts => []}]},
+     {{msg, 'SignedKeys'}, [#{name => payload, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []}, #{name => signatures, fnum => 2, rnum => 3, type => {msg, 'Signature'}, occurrence => repeated, opts => []}]},
+     {{msg, 'SigningKeys'},
+      [#{name => version, fnum => 1, rnum => 2, type => uint64, occurrence => required, opts => []},
+       #{name => expires_at, fnum => 2, rnum => 3, type => int64, occurrence => required, opts => []},
+       #{name => signing_keys, fnum => 3, rnum => 4, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+       #{name => freshness_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []}]},
+     {{msg, 'IntermediateKeys'},
+      [#{name => version, fnum => 1, rnum => 2, type => uint64, occurrence => required, opts => []},
+       #{name => expires_at, fnum => 2, rnum => 3, type => int64, occurrence => required, opts => []},
+       #{name => intermediate_keys, fnum => 3, rnum => 4, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+       #{name => root_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+       #{name => min_signing_keys_version, fnum => 5, rnum => 6, type => uint64, occurrence => optional, opts => []}]},
+     {{msg, 'Key'},
+      [#{name => algorithm, fnum => 1, rnum => 2, type => {enum, 'KeyAlgorithm'}, occurrence => optional, opts => []},
+       #{name => public_key, fnum => 2, rnum => 3, type => bytes, occurrence => required, opts => []},
+       #{name => status, fnum => 3, rnum => 4, type => {enum, 'KeyStatus'}, occurrence => optional, opts => []},
+       #{name => retires_at, fnum => 4, rnum => 5, type => int64, occurrence => optional, opts => []}]}].
 
 
-get_msg_names() -> ['Signed'].
+get_msg_names() -> ['Signed', 'Signature', 'SignedKeys', 'SigningKeys', 'IntermediateKeys', 'Key'].
 
 
 get_group_names() -> [].
 
 
-get_msg_or_group_names() -> ['Signed'].
+get_msg_or_group_names() -> ['Signed', 'Signature', 'SignedKeys', 'SigningKeys', 'IntermediateKeys', 'Key'].
 
 
-get_enum_names() -> [].
+get_enum_names() -> ['KeyAlgorithm', 'KeyStatus'].
 
 
 fetch_msg_def(MsgName) ->
@@ -442,24 +1350,70 @@ fetch_msg_def(MsgName) ->
     end.
 
 
--spec fetch_enum_def(_) -> no_return().
-fetch_enum_def(EnumName) -> erlang:error({no_such_enum, EnumName}).
+fetch_enum_def(EnumName) ->
+    case find_enum_def(EnumName) of
+        Es when is_list(Es) -> Es;
+        error -> erlang:error({no_such_enum, EnumName})
+    end.
 
 
-find_msg_def('Signed') -> [#{name => payload, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []}, #{name => signature, fnum => 2, rnum => 3, type => bytes, occurrence => optional, opts => []}];
+find_msg_def('Signed') ->
+    [#{name => payload, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []},
+     #{name => signature, fnum => 2, rnum => 3, type => bytes, occurrence => optional, opts => []},
+     #{name => signatures, fnum => 3, rnum => 4, type => {msg, 'Signature'}, occurrence => repeated, opts => []}];
+find_msg_def('Signature') -> [#{name => key_id, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []}, #{name => signature, fnum => 2, rnum => 3, type => bytes, occurrence => required, opts => []}];
+find_msg_def('SignedKeys') -> [#{name => payload, fnum => 1, rnum => 2, type => bytes, occurrence => required, opts => []}, #{name => signatures, fnum => 2, rnum => 3, type => {msg, 'Signature'}, occurrence => repeated, opts => []}];
+find_msg_def('SigningKeys') ->
+    [#{name => version, fnum => 1, rnum => 2, type => uint64, occurrence => required, opts => []},
+     #{name => expires_at, fnum => 2, rnum => 3, type => int64, occurrence => required, opts => []},
+     #{name => signing_keys, fnum => 3, rnum => 4, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+     #{name => freshness_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []}];
+find_msg_def('IntermediateKeys') ->
+    [#{name => version, fnum => 1, rnum => 2, type => uint64, occurrence => required, opts => []},
+     #{name => expires_at, fnum => 2, rnum => 3, type => int64, occurrence => required, opts => []},
+     #{name => intermediate_keys, fnum => 3, rnum => 4, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+     #{name => root_keys, fnum => 4, rnum => 5, type => {msg, 'Key'}, occurrence => repeated, opts => []},
+     #{name => min_signing_keys_version, fnum => 5, rnum => 6, type => uint64, occurrence => optional, opts => []}];
+find_msg_def('Key') ->
+    [#{name => algorithm, fnum => 1, rnum => 2, type => {enum, 'KeyAlgorithm'}, occurrence => optional, opts => []},
+     #{name => public_key, fnum => 2, rnum => 3, type => bytes, occurrence => required, opts => []},
+     #{name => status, fnum => 3, rnum => 4, type => {enum, 'KeyStatus'}, occurrence => optional, opts => []},
+     #{name => retires_at, fnum => 4, rnum => 5, type => int64, occurrence => optional, opts => []}];
 find_msg_def(_) -> error.
 
 
+find_enum_def('KeyAlgorithm') -> [{'KEY_ALGORITHM_UNSPECIFIED', 0}, {'KEY_ALGORITHM_ECDSA_P256_SHA256', 1}, {'KEY_ALGORITHM_ECDSA_P384_SHA384', 2}];
+find_enum_def('KeyStatus') -> [{'KEY_STATUS_UNSPECIFIED', 0}, {'KEY_ACTIVE', 1}, {'KEY_RETIRING', 2}, {'KEY_REVOKED', 3}];
 find_enum_def(_) -> error.
 
 
--spec enum_symbol_by_value(_, _) -> no_return().
-enum_symbol_by_value(E, V) -> erlang:error({no_enum_defs, E, V}).
+enum_symbol_by_value('KeyAlgorithm', Value) -> enum_symbol_by_value_KeyAlgorithm(Value);
+enum_symbol_by_value('KeyStatus', Value) -> enum_symbol_by_value_KeyStatus(Value).
 
 
--spec enum_value_by_symbol(_, _) -> no_return().
-enum_value_by_symbol(E, V) -> erlang:error({no_enum_defs, E, V}).
+enum_value_by_symbol('KeyAlgorithm', Sym) -> enum_value_by_symbol_KeyAlgorithm(Sym);
+enum_value_by_symbol('KeyStatus', Sym) -> enum_value_by_symbol_KeyStatus(Sym).
 
+
+enum_symbol_by_value_KeyAlgorithm(0) -> 'KEY_ALGORITHM_UNSPECIFIED';
+enum_symbol_by_value_KeyAlgorithm(1) -> 'KEY_ALGORITHM_ECDSA_P256_SHA256';
+enum_symbol_by_value_KeyAlgorithm(2) -> 'KEY_ALGORITHM_ECDSA_P384_SHA384'.
+
+
+enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_UNSPECIFIED') -> 0;
+enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P256_SHA256') -> 1;
+enum_value_by_symbol_KeyAlgorithm('KEY_ALGORITHM_ECDSA_P384_SHA384') -> 2.
+
+enum_symbol_by_value_KeyStatus(0) -> 'KEY_STATUS_UNSPECIFIED';
+enum_symbol_by_value_KeyStatus(1) -> 'KEY_ACTIVE';
+enum_symbol_by_value_KeyStatus(2) -> 'KEY_RETIRING';
+enum_symbol_by_value_KeyStatus(3) -> 'KEY_REVOKED'.
+
+
+enum_value_by_symbol_KeyStatus('KEY_STATUS_UNSPECIFIED') -> 0;
+enum_value_by_symbol_KeyStatus('KEY_ACTIVE') -> 1;
+enum_value_by_symbol_KeyStatus('KEY_RETIRING') -> 2;
+enum_value_by_symbol_KeyStatus('KEY_REVOKED') -> 3.
 
 
 get_service_names() -> [].
@@ -506,18 +1460,30 @@ service_and_rpc_name_to_fqbins(S, R) -> error({gpb_error, {badservice_or_rpc, {S
 
 
 fqbin_to_msg_name(<<"Signed">>) -> 'Signed';
+fqbin_to_msg_name(<<"Signature">>) -> 'Signature';
+fqbin_to_msg_name(<<"SignedKeys">>) -> 'SignedKeys';
+fqbin_to_msg_name(<<"SigningKeys">>) -> 'SigningKeys';
+fqbin_to_msg_name(<<"IntermediateKeys">>) -> 'IntermediateKeys';
+fqbin_to_msg_name(<<"Key">>) -> 'Key';
 fqbin_to_msg_name(E) -> error({gpb_error, {badmsg, E}}).
 
 
 msg_name_to_fqbin('Signed') -> <<"Signed">>;
+msg_name_to_fqbin('Signature') -> <<"Signature">>;
+msg_name_to_fqbin('SignedKeys') -> <<"SignedKeys">>;
+msg_name_to_fqbin('SigningKeys') -> <<"SigningKeys">>;
+msg_name_to_fqbin('IntermediateKeys') -> <<"IntermediateKeys">>;
+msg_name_to_fqbin('Key') -> <<"Key">>;
 msg_name_to_fqbin(E) -> error({gpb_error, {badmsg, E}}).
 
 
--spec fqbin_to_enum_name(_) -> no_return().
+fqbin_to_enum_name(<<"KeyAlgorithm">>) -> 'KeyAlgorithm';
+fqbin_to_enum_name(<<"KeyStatus">>) -> 'KeyStatus';
 fqbin_to_enum_name(E) -> error({gpb_error, {badenum, E}}).
 
 
--spec enum_name_to_fqbin(_) -> no_return().
+enum_name_to_fqbin('KeyAlgorithm') -> <<"KeyAlgorithm">>;
+enum_name_to_fqbin('KeyStatus') -> <<"KeyStatus">>;
 enum_name_to_fqbin(E) -> error({gpb_error, {badenum, E}}).
 
 
@@ -548,7 +1514,7 @@ get_all_source_basenames() -> ["r3_hex_pb_signed.proto"].
 get_all_proto_names() -> ["r3_hex_pb_signed"].
 
 
-get_msg_containment("r3_hex_pb_signed") -> ['Signed'];
+get_msg_containment("r3_hex_pb_signed") -> ['IntermediateKeys', 'Key', 'Signature', 'Signed', 'SignedKeys', 'SigningKeys'];
 get_msg_containment(P) -> error({gpb_error, {badproto, P}}).
 
 
@@ -564,11 +1530,16 @@ get_rpc_containment("r3_hex_pb_signed") -> [];
 get_rpc_containment(P) -> error({gpb_error, {badproto, P}}).
 
 
-get_enum_containment("r3_hex_pb_signed") -> [];
+get_enum_containment("r3_hex_pb_signed") -> ['KeyAlgorithm', 'KeyStatus'];
 get_enum_containment(P) -> error({gpb_error, {badproto, P}}).
 
 
+get_proto_by_msg_name_as_fqbin(<<"SigningKeys">>) -> "r3_hex_pb_signed";
+get_proto_by_msg_name_as_fqbin(<<"SignedKeys">>) -> "r3_hex_pb_signed";
+get_proto_by_msg_name_as_fqbin(<<"IntermediateKeys">>) -> "r3_hex_pb_signed";
 get_proto_by_msg_name_as_fqbin(<<"Signed">>) -> "r3_hex_pb_signed";
+get_proto_by_msg_name_as_fqbin(<<"Signature">>) -> "r3_hex_pb_signed";
+get_proto_by_msg_name_as_fqbin(<<"Key">>) -> "r3_hex_pb_signed";
 get_proto_by_msg_name_as_fqbin(E) -> error({gpb_error, {badmsg, E}}).
 
 
@@ -576,7 +1547,8 @@ get_proto_by_msg_name_as_fqbin(E) -> error({gpb_error, {badmsg, E}}).
 get_proto_by_service_name_as_fqbin(E) -> error({gpb_error, {badservice, E}}).
 
 
--spec get_proto_by_enum_name_as_fqbin(_) -> no_return().
+get_proto_by_enum_name_as_fqbin(<<"KeyStatus">>) -> "r3_hex_pb_signed";
+get_proto_by_enum_name_as_fqbin(<<"KeyAlgorithm">>) -> "r3_hex_pb_signed";
 get_proto_by_enum_name_as_fqbin(E) -> error({gpb_error, {badenum, E}}).
 
 
