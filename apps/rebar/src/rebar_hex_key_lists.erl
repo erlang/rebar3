@@ -190,8 +190,7 @@ path(Trust, State) ->
     filename:join([RegistryDir, "key_lists", Name]).
 
 %% Organization repos use the key lists of their parent repo
-repo_name(#{repo_name := Name}) -> Name;
-repo_name(#{name := Name}) -> Name.
+repo_name(#{repo_name := Name}) -> Name.
 
 now_seconds() ->
     erlang:system_time(second).
