@@ -96,7 +96,11 @@ fails_without_stored(Config) ->
     serve(<<"/keys/intermediate">>, 500, <<>>),
     ?assertEqual({error, {key_lists, key_list_unavailable}},
                  rebar_hex_key_lists:config(repo_config(Keys), rebar_state:new())),
-    ?assertEqual([], stored_files(Config)).
+    ?assertEqual([], stored_files(Config)),
+    %% The rest of the run fails with the same error without another request
+    ?assertEqual({error, {key_lists, key_list_unavailable}},
+                 rebar_hex_key_lists:config(repo_config(Keys), rebar_state:new())),
+    ?assertEqual(1, key_list_requests()).
 
 refresh_once_per_run(Config) ->
     Keys = ?config(keys, Config),

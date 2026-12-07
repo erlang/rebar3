@@ -19,7 +19,8 @@
 %% Adds the stored key lists of the repository to `Config' as
 %% `repo_key_lists', after updating them when they are missing, expired or
 %% were updated more than a day ago. The key lists of an update in this run
-%% are used for the rest of the run, also when they couldn't be stored.
+%% are used for the rest of the run, also when they couldn't be stored, and an
+%% update that left no usable key lists fails the rest of the run.
 -spec config(rebar_hex_repos:repo(), rebar_state:t()) ->
     {ok, rebar_hex_repos:repo()} | {error, {key_lists, term()}}.
 config(Config, State) ->
@@ -30,6 +31,8 @@ config(Config, State) ->
             case get({?MODULE, updated, Trust}) of
                 {ok, Entry} ->
                     {ok, with_key_lists(Config, Entry)};
+                {error, _} = Error ->
+                    Error;
                 Updated ->
                     Stored = read(Trust, State),
                     case needs_update(Stored) andalso Updated =:= undefined of
@@ -116,7 +119,9 @@ update(Config, Trust, Stored, State) ->
                           [repo_name(Config), format_error(Reason)]),
                     {ok, with_key_lists(Config, Stored)};
                 _ ->
-                    {error, {key_lists, Reason}}
+                    Error = {error, {key_lists, Reason}},
+                    put({?MODULE, updated, Trust}, Error),
+                    Error
             end
     end.
 
