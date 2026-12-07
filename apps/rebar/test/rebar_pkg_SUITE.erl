@@ -11,7 +11,7 @@
 -define(badpkg_checksum, <<"A14E3718B33F8124E98004433193509EC6660F6CA03302657CAB8785751D77A0">>).
 -define(badindex_checksum, <<"7B2CBED315C89F3126B5BF553DD7FF0FB5FE94B064888DD1B095CE8BF4B6A16A">>).
 -define(bad_checksum, <<"D576B442A68C7B92BACDE1EFE9C6E54D8D6C74BDB71D8175B9D3C6EC8C7B62A7">>).
--define(good_checksum, <<"ABA3B638A653A2414BF9DFAF76D90C937C53D1BE5B5D51A990C6FCC3A775C6F">>).
+-define(good_checksum, <<"36987013FBF139F29CC4CCAA2A9CA92FF6D8B4E6237F95183DEEEBC3AC1D7685">>).
 -define(BADPKG_ETAG, <<"BADETAG">>).
 
 all() -> [good_uncached, good_cached, badpkg, badhash_nocache,
@@ -361,6 +361,8 @@ mock_config(Name, Config) ->
 
 
     meck:new(r3_hex_repo, [passthrough]),
+    meck:new(rebar_hex_key_lists, [passthrough]),
+    meck:expect(rebar_hex_key_lists, config, fun(C, _State) -> {ok, C} end),
     meck:expect(r3_hex_repo, get_package,
                 fun(_Config, PkgName) ->
                         Matches = ets:match_object(Tid, {{PkgName,'_'}, '_'}),
@@ -457,6 +459,8 @@ mock_config_oauth(Name, Config) ->
                   end, AllDeps),
 
     meck:new(r3_hex_repo, [passthrough]),
+    meck:new(rebar_hex_key_lists, [passthrough]),
+    meck:expect(rebar_hex_key_lists, config, fun(C, _State) -> {ok, C} end),
     meck:expect(r3_hex_repo, get_package,
                 fun(_Config, PkgName) ->
                         Matches = ets:match_object(Tid, {{PkgName,'_'}, '_'}),
@@ -554,6 +558,8 @@ mock_config_oauth_refresh(Name, Config) ->
                   end, AllDeps),
 
     meck:new(r3_hex_repo, [passthrough]),
+    meck:new(rebar_hex_key_lists, [passthrough]),
+    meck:expect(rebar_hex_key_lists, config, fun(C, _State) -> {ok, C} end),
     meck:expect(r3_hex_repo, get_package,
                 fun(_Config, PkgName) ->
                         Matches = ets:match_object(Tid, {{PkgName,'_'}, '_'}),

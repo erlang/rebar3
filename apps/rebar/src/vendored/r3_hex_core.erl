@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.20.1, do not edit manually
+%% Vendored from hex_core v0.22.0, do not edit manually
 
 %% @doc
 %% `hex_core' entrypoint module.
@@ -46,7 +46,39 @@
 %%   authenticity (default: `hexpm').
 %%
 %% * `repo_public_key' - Public key used to verify the repository signature
-%%   (defaults to hexpm public key `https://hex.pm/docs/public_keys').
+%%   of a repository without root keys. It is only read when `repo_root_keys'
+%%   is `undefined' (default: `undefined').
+%%
+%% * `repo_root_keys' - List of PEM-encoded root public keys, ECDSA P-256 or
+%%   P-384. When set, registry
+%%   resources are verified with the key lists in `repo_key_lists' and
+%%   `repo_public_key' isn't used. A repository that is verified with
+%%   `repo_public_key' sets this to `undefined', and a repository with root
+%%   keys of its own also sets `repo_root_threshold' and
+%%   `repo_min_key_list_version' (defaults to the hexpm root keys
+%%   `https://hex.pm/docs/public_keys').
+%%
+%% * `repo_key_lists' - The key lists that {@link r3_hex_repo:update_key_lists/1}
+%%   returned, a map with the keys `intermediate' and `signing'. The caller
+%%   stores them between calls (default: `undefined').
+%%
+%% * `repo_payload_hash' - The payload hash of the cached resource that
+%%   `http_etag' is for, as a `200' response of a repository with root keys
+%%   gave it in the `x-hex-payload-hash' entry of its headers. The freshness
+%%   header of a `304' response is checked against it (default: `undefined').
+%%   A `200' and a `304' response of a repository with freshness keys also
+%%   have `x-hex-freshness-expires', the Unix time until which the freshness
+%%   header is valid. A caller that uses the cached resource after a failed
+%%   request does so only until that time.
+%%
+%% * `repo_root_threshold' - How many different root keys of `repo_root_keys'
+%%   have to sign the intermediate key list. Required when `repo_root_keys' is
+%%   set (defaults to `2', the threshold of the hexpm root keys).
+%%
+%% * `repo_min_key_list_version' - The lowest version of the intermediate key
+%%   list that is accepted, from the repository and in `repo_key_lists'.
+%%   `0' for a repository whose config doesn't set it (defaults to `3', for
+%%   the hexpm root keys).
 %%
 %% * `repo_url' - URL to the repository (default: `https://repo.hex.pm').
 %%
@@ -87,6 +119,11 @@
 %%   When set to a list, the metadata decoder streams past unrequested fields without
 %%   buffering their tokens, which keeps peak memory bounded for packages with very
 %%   large fields like `<<"files">>'. Defaults to `all'.
+%%
+%% * `workload_identity_audience' - The OIDC audience Workload Identity requests
+%%   the CI job's token for. The audience the API advertises must be this one, so
+%%   the configured API can't get a token for another service that accepts the
+%%   job's tokens (default: `hexpm').
 
 -module(r3_hex_core).
 -export([default_config/0]).
@@ -94,17 +131,29 @@
 -export_type([config/0]).
 
 %% https://hex.pm/docs/public_keys
--define(HEXPM_PUBLIC_KEY, <<
-    "-----BEGIN PUBLIC KEY-----\n"
-    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApqREcFDt5vV21JVe2QNB\n"
-    "Edvzk6w36aNFhVGWN5toNJRjRJ6m4hIuG4KaXtDWVLjnvct6MYMfqhC79HAGwyF+\n"
-    "IqR6Q6a5bbFSsImgBJwz1oadoVKD6ZNetAuCIK84cjMrEFRkELtEIPNHblCzUkkM\n"
-    "3rS9+DPlnfG8hBvGi6tvQIuZmXGCxF/73hU0/MyGhbmEjIKRtG6b0sJYKelRLTPW\n"
-    "XgK7s5pESgiwf2YC/2MGDXjAJfpfCd0RpLdvd4eRiXtVlE9qO9bND94E7PgQ/xqZ\n"
-    "J1i2xWFndWa6nfFnRxZmCStCOZWYYPlaxr+FZceFbpMwzTNs4g3d4tLNUcbKAIH4\n"
-    "0wIDAQAB\n"
-    "-----END PUBLIC KEY-----"
->>).
+-define(HEXPM_ROOT_KEYS, [
+    <<
+        "-----BEGIN PUBLIC KEY-----\n"
+        "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEnlCjUIrDO5cr8pFCWnWKpCRZisCheOTn\n"
+        "t62BsIIsE5TOoP9jcwJ1wmGOEaXN28gbhamkBoItm0APbxkRbcdgTxZdtbFkvOAF\n"
+        "/vq9dmxjPja7cz64AVjQn0dXuObgIMLi\n"
+        "-----END PUBLIC KEY-----\n"
+    >>,
+    <<
+        "-----BEGIN PUBLIC KEY-----\n"
+        "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE4dKUMP5hteBmf4XrZi8ELqDiLkO38ww5\n"
+        "UOPoig+LvpHBXnDgVG7fOMWmgP7FFJaV7dOxCYdEGrVRhZYybVpZCfhUzpfIcJPs\n"
+        "cZ1e9DG67fltCDpSzUU1PPx5+5bI9cf3\n"
+        "-----END PUBLIC KEY-----\n"
+    >>,
+    <<
+        "-----BEGIN PUBLIC KEY-----\n"
+        "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE+J4+nS1KQoGW2+Y7/ZaHpqbKPAfHZNp2\n"
+        "FXg7GTEzrvGgP7eo0NM9MEv5yxD2IsAPw9Rtz+URpS2GZcXMg6ETIr01MfZkTX4j\n"
+        "CbRfoN0A1dYcYoroPyj4rIi/PV2+2HxW\n"
+        "-----END PUBLIC KEY-----\n"
+    >>
+]).
 
 -type config() :: #{
     api_key => binary() | undefined,
@@ -118,7 +167,12 @@
     http_user_agent_fragment => binary(),
     repo_key => binary() | undefined,
     repo_name => binary(),
-    repo_public_key => binary(),
+    repo_public_key => binary() | undefined,
+    repo_root_keys => [binary()] | undefined,
+    repo_key_lists => #{intermediate := binary(), signing := binary()} | undefined,
+    repo_root_threshold => pos_integer(),
+    repo_min_key_list_version => non_neg_integer(),
+    repo_payload_hash => binary() | undefined,
     repo_url => binary(),
     repo_organization => binary() | undefined,
     repo_verify => boolean(),
@@ -134,7 +188,8 @@
     trusted => boolean(),
     oauth_exchange => boolean(),
     oauth_exchange_url => binary() | undefined,
-    cli_auth_callbacks => r3_hex_cli_auth:callbacks() | undefined
+    cli_auth_callbacks => r3_hex_cli_auth:callbacks() | undefined,
+    workload_identity_audience => binary()
 }.
 
 -spec default_config() -> config().
@@ -151,7 +206,12 @@ default_config() ->
         http_user_agent_fragment => <<"(httpc)">>,
         repo_key => undefined,
         repo_name => <<"hexpm">>,
-        repo_public_key => ?HEXPM_PUBLIC_KEY,
+        repo_public_key => undefined,
+        repo_root_keys => ?HEXPM_ROOT_KEYS,
+        repo_key_lists => undefined,
+        repo_root_threshold => 2,
+        repo_min_key_list_version => 3,
+        repo_payload_hash => undefined,
         repo_url => <<"https://repo.hex.pm">>,
         repo_organization => undefined,
         repo_verify => true,
@@ -167,5 +227,6 @@ default_config() ->
         trusted => true,
         oauth_exchange => true,
         oauth_exchange_url => undefined,
-        cli_auth_callbacks => undefined
+        cli_auth_callbacks => undefined,
+        workload_identity_audience => <<"hexpm">>
     }.

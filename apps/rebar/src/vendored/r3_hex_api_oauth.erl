@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.20.1, do not edit manually
+%% Vendored from hex_core v0.22.0, do not edit manually
 
 %% @doc
 %% Hex HTTP API - OAuth.
@@ -17,7 +17,7 @@
     client_credentials_token/5,
     jwt_bearer_token/3,
     oidc_audience/1,
-    win_cmd_args/1
+    win_open_args/1
 ]).
 
 -export_type([oauth_tokens/0, device_auth_error/0]).
@@ -87,7 +87,7 @@ device_authorization(Config, ClientId, Scope, Opts) ->
         <<"scope">> => Scope,
         <<"name">> => Name
     },
-    r3_hex_api:post(Config, Path, Params).
+    r3_hex_api:post(grant_config(Config), Path, Params).
 
 %% @doc
 %% Runs the complete OAuth device authorization flow.
@@ -268,7 +268,7 @@ poll_device_token(Config, ClientId, DeviceCode) ->
         <<"device_code">> => DeviceCode,
         <<"client_id">> => ClientId
     },
-    r3_hex_api:post(Config, Path, Params).
+    r3_hex_api:post(grant_config(Config), Path, Params).
 
 %% @doc
 %% Refreshes an access token using a refresh token.
@@ -294,7 +294,7 @@ refresh_token(Config, ClientId, RefreshToken) ->
         <<"refresh_token">> => RefreshToken,
         <<"client_id">> => ClientId
     },
-    r3_hex_api:post(Config, Path, Params).
+    r3_hex_api:post(grant_config(Config), Path, Params).
 
 %% @doc
 %% Requests a browser URL to verify the organizations' SSO and 2FA requirements
@@ -375,7 +375,7 @@ client_credentials_token(Config, ClientId, ApiKey, Scope, Opts) ->
             undefined -> Params0;
             Name -> Params0#{<<"name">> => Name}
         end,
-    r3_hex_api:post(Config, Path, Params).
+    r3_hex_api:post(grant_config(Config), Path, Params).
 
 %% @doc
 %% Exchanges an OIDC token from a CI provider for an access token scoped to
@@ -399,7 +399,7 @@ jwt_bearer_token(Config, Assertion, Scope) ->
         <<"assertion">> => Assertion,
         <<"scope">> => Scope
     },
-    r3_hex_api:post(Config, Path, Params).
+    r3_hex_api:post(grant_config(Config), Path, Params).
 
 %% @doc
 %% Fetches the audience Workload Identity OIDC tokens must be issued for.
@@ -414,7 +414,7 @@ jwt_bearer_token(Config, Assertion, Scope) ->
 %% @end
 -spec oidc_audience(r3_hex_core:config()) -> r3_hex_api:response().
 oidc_audience(Config) ->
-    r3_hex_api:get(Config, <<"oidc/audience">>).
+    r3_hex_api:get(grant_config(Config), <<"oidc/audience">>).
 
 %% @doc
 %% Revokes an OAuth token (RFC 7009).
@@ -491,8 +491,17 @@ valid_requirements(_) ->
 %%====================================================================
 
 %% @private
+%% The device authorization and token endpoints and the OIDC audience take no
+%% credential: a grant is authenticated by what's in the request body. hexpm
+%% refuses a request whose credential it refuses before it looks at the
+%% grant, and the `api_key' in the config is often the token being renewed,
+%% so it isn't sent.
+grant_config(Config) ->
+    maps:remove(api_key, Config).
+
+%% @private
 %% Opens a URL in the default browser using the platform's opener: `open' on
-%% macOS, `xdg-open' on Linux, `start' on Windows. Returns
+%% macOS, `xdg-open' on Linux, `rundll32' on Windows. Returns
 %% `{error, browser_not_found}' when none of them exists, which is the ordinary
 %% case on a headless machine, and `{error, invalid_url}' for anything that is
 %% not an http(s) URL.
@@ -514,7 +523,7 @@ spawn_browser(Url) ->
             {unix, _} ->
                 {"xdg-open", [Url]};
             {win32, _} ->
-                {"cmd", win_cmd_args(Url)}
+                {"rundll32", win_open_args(Url)}
         end,
     case os:find_executable(Cmd) of
         false ->
@@ -525,35 +534,11 @@ spawn_browser(Url) ->
     end.
 
 %% @private
-%% `start' takes its first quoted argument as the window title, so the empty
-%% string keeps the URL in the position `start' opens.
--spec win_cmd_args(string()) -> [string()].
-win_cmd_args(Url) ->
-    ["/c", "start", "", escape_win_cmd(Url)].
-
-%% @private
-%% cmd.exe parses the command line before `start' sees it, and erts only quotes
-%% an argument that contains whitespace, so every character cmd acts on is
-%% prefixed with a caret. `%' is included because cmd expands `%NAME%' before it
-%% scans for separators.
-escape_win_cmd(Url) ->
-    lists:flatmap(fun escape_win_cmd_character/1, Url).
-
-%% @private
-escape_win_cmd_character(Character) when
-    Character =:= $^;
-    Character =:= $&;
-    Character =:= $|;
-    Character =:= $<;
-    Character =:= $>;
-    Character =:= $(;
-    Character =:= $);
-    Character =:= $";
-    Character =:= $%
-->
-    [$^, Character];
-escape_win_cmd_character(Character) ->
-    [Character].
+%% rundll32 hands the URL to the shell's URL handler without a command
+%% interpreter reading it.
+-spec win_open_args(string()) -> [string()].
+win_open_args(Url) ->
+    ["url.dll,FileProtocolHandler", Url].
 
 %% @private
 %% Whether a URL uses the http:// or https:// scheme.

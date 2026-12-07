@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.20.1, do not edit manually
+%% Vendored from hex_core v0.22.0, do not edit manually
 
 %% @doc
 %% Repo API.
@@ -13,10 +13,15 @@
     get_docs/3,
     get_docs_to_file/4,
     get_public_key/1,
+    update_key_lists/1,
     get_hex_installs/1,
     fingerprint/1,
     fingerprint_equal/2
 ]).
+
+-define(FRESHNESS_HEADER, <<"x-hex-freshness">>).
+-define(PAYLOAD_HASH_HEADER, <<"x-hex-payload-hash">>).
+-define(FRESHNESS_EXPIRES_HEADER, <<"x-hex-freshness-expires">>).
 
 %%====================================================================
 %% API functions
@@ -28,7 +33,8 @@
 %% Examples:
 %%
 %% ```
-%% > r3_hex_repo:get_names(r3_hex_core:default_config()).
+%% > Config = (r3_hex_core:default_config())#{repo_key_lists => KeyLists},
+%% > r3_hex_repo:get_names(Config).
 %% {ok,{200, ...,
 %%      #{packages => [
 %%            #{name => <<"package1">>},
@@ -40,7 +46,7 @@ get_names(Config) when is_map(Config) ->
     Decoder = fun(Data) ->
         r3_hex_registry:decode_names(Data, verify_repo(Config))
     end,
-    get_protobuf(Config, ["names"], Decoder).
+    get_protobuf(Config, names, ["names"], Decoder).
 
 %% @doc
 %% Gets versions resource from the repository.
@@ -62,7 +68,7 @@ get_versions(Config) when is_map(Config) ->
     Decoder = fun(Data) ->
         r3_hex_registry:decode_versions(Data, verify_repo(Config))
     end,
-    get_protobuf(Config, ["versions"], Decoder).
+    get_protobuf(Config, versions, ["versions"], Decoder).
 
 %% @doc
 %% Gets package resource from the repository.
@@ -70,7 +76,8 @@ get_versions(Config) when is_map(Config) ->
 %% Examples:
 %%
 %% ```
-%% > r3_hex_repo:get_package(r3_hex_core:default_config(), <<"package1">>).
+%% > Config = (r3_hex_core:default_config())#{repo_key_lists => KeyLists},
+%% > r3_hex_repo:get_package(Config, <<"package1">>).
 %% {ok, {200, ...,
 %%       #{name => <<"package1">>,
 %%         releases => [
@@ -89,7 +96,7 @@ get_package(Config, Name) when is_binary(Name) and is_map(Config) ->
             false -> r3_hex_registry:decode_package(Data, no_verify, no_verify)
         end
     end,
-    get_protobuf(Config, ["packages", Name], Decoder).
+    get_protobuf(Config, package, ["packages", Name], Decoder).
 
 %% @doc
 %% Gets policy resource from the repository.
@@ -102,7 +109,9 @@ get_package(Config, Name) when is_binary(Name) and is_map(Config) ->
 %% Examples:
 %%
 %% ```
-%% > Config = (r3_hex_core:default_config())#{repo_organization => <<"myorg">>},
+%% > Config = (r3_hex_core:default_config())#{
+%%       repo_organization => <<"myorg">>, repo_key_lists => KeyLists
+%%   },
 %% > r3_hex_repo:get_policy(Config, <<"strict-prod">>).
 %% {ok, {200, ...,
 %%       #{repository => <<"myorg">>,
@@ -118,7 +127,7 @@ get_policy(Config, Name) when is_binary(Name) and is_map(Config) ->
             false -> r3_hex_registry:decode_policy(Data, no_verify, no_verify)
         end
     end,
-    get_protobuf(Config, ["policies", Name], Decoder).
+    get_protobuf(Config, policy, ["policies", Name], Decoder).
 
 %% @doc
 %% Gets tarball from the repository.
@@ -220,6 +229,37 @@ get_public_key(Config) ->
     end.
 
 %% @doc
+%% Gets the key lists from the repository, the files `keys/intermediate' and
+%% `keys/signing', and checks them against the `repo_root_keys',
+%% `repo_min_key_list_version' and `repo_key_lists' of the config.
+%%
+%% Returns `{error, key_list_unavailable}' when a file can't be fetched.
+%%
+%% Returns the key lists to store and to pass as `repo_key_lists' from then
+%% on. See {@link r3_hex_registry:update_key_lists/3} for the second map of the
+%% result and for the errors.
+%%
+%% Examples:
+%%
+%% ```
+%% > {ok, KeyLists, _} = r3_hex_repo:update_key_lists(Config),
+%% > r3_hex_repo:get_names(Config#{repo_key_lists => KeyLists}).
+%% '''
+%% @end
+update_key_lists(#{repo_root_keys := RootKeys} = Config) when is_list(RootKeys) ->
+    case get_key_lists(Config) of
+        {ok, Fetched} ->
+            Stored =
+                case maps:get(repo_key_lists, Config, undefined) of
+                    undefined -> none;
+                    KeyLists -> KeyLists
+                end,
+            r3_hex_registry:update_key_lists(Fetched, Stored, key_lists_opts(RootKeys, Config));
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @doc
 %% Gets Hex installation versions CSV from repository.
 %%
 %% Examples:
@@ -313,42 +353,216 @@ get_to_file(Config, URI, Headers, Filename) ->
     r3_hex_http:request_to_file(Config, get, URI, Headers, undefined, Filename).
 
 %% @private
-get_protobuf(Config, Segments, Decoder) ->
-    PublicKey = maps:get(repo_public_key, Config),
+get_protobuf(Config, Resource, Segments, Decoder) ->
     ReqHeaders = make_headers(Config),
 
     case get(Config, build_url(Config, Segments), ReqHeaders) of
         {ok, {200, RespHeaders, Compressed}} ->
-            case r3_hex_registry:gunzip(Compressed, registry_max_uncompressed_size(Config)) of
+            case gunzip(Compressed, Config) of
                 {ok, Signed} ->
-                    case decode(Signed, PublicKey, Decoder, Config) of
-                        {ok, Decoded} ->
-                            {ok, {200, RespHeaders, Decoded}};
+                    %% The payload hash and the freshness expiry are only ever
+                    %% the ones computed here
+                    RespHeaders0 = maps:without(
+                        [?PAYLOAD_HASH_HEADER, ?FRESHNESS_EXPIRES_HEADER], RespHeaders
+                    ),
+                    case decode(Signed, Resource, RespHeaders0, Decoder, Config) of
+                        {ok, RespHeaders1, Decoded} ->
+                            {ok, {200, RespHeaders1, Decoded}};
                         {error, _} = Error ->
                             Error
                     end;
                 {error, _} = Error ->
                     Error
             end;
+        {ok, {304, RespHeaders, Body}} ->
+            RespHeaders0 = maps:without(
+                [?PAYLOAD_HASH_HEADER, ?FRESHNESS_EXPIRES_HEADER], RespHeaders
+            ),
+            case check_not_modified(RespHeaders0, Config) of
+                {ok, ExpiresAt} -> {ok, {304, freshness_expires(RespHeaders0, ExpiresAt), Body}};
+                {error, _} = Error -> Error
+            end;
         Other ->
             Other
     end.
 
 %% @private
-decode(Signed, PublicKey, Decoder, Config) ->
+%% A resource of a repository with root keys that isn't gzip data gets the
+%% error of a resource without a valid signature.
+gunzip(Compressed, Config) ->
+    MaxSize = registry_max_uncompressed_size(Config),
+    case maps:get(repo_root_keys, Config, undefined) of
+        undefined ->
+            r3_hex_registry:gunzip(Compressed, MaxSize);
+        _RootKeys ->
+            try
+                r3_hex_registry:gunzip(Compressed, MaxSize)
+            catch
+                error:data_error -> {error, untrusted_signature}
+            end
+    end.
+
+%% @private
+decode(Signed, Resource, RespHeaders, Decoder, Config) ->
     Verify = maps:get(repo_verify, Config, true),
 
-    case Verify of
-        true ->
+    case {Verify, maps:get(repo_root_keys, Config, undefined)} of
+        {true, undefined} ->
+            PublicKey = maps:get(repo_public_key, Config),
             case r3_hex_registry:decode_and_verify_signed(Signed, PublicKey) of
                 {ok, Payload} ->
-                    Decoder(Payload);
+                    decoded(Decoder(Payload), RespHeaders);
                 Other ->
                     Other
             end;
-        false ->
+        {true, RootKeys} ->
+            case verify_with_key_lists(Signed, Resource, RespHeaders, RootKeys, Config) of
+                {ok, PayloadHash, Payload, ExpiresAt} ->
+                    Encoded = hex_encode(PayloadHash),
+                    RespHeaders1 = freshness_expires(RespHeaders, ExpiresAt),
+                    decoded(Decoder(Payload), RespHeaders1#{?PAYLOAD_HASH_HEADER => Encoded});
+                Other ->
+                    Other
+            end;
+        {false, _} ->
             #{payload := Payload} = r3_hex_registry:decode_signed(Signed),
-            Decoder(Payload)
+            decoded(Decoder(Payload), RespHeaders)
+    end.
+
+%% @private
+decoded({ok, Decoded}, RespHeaders) -> {ok, RespHeaders, Decoded};
+decoded({error, _} = Error, _RespHeaders) -> Error.
+
+%% @private
+%% A repository with root keys is verified with the stored key lists only.
+%% Its `repo_public_key' and the RSA signature of the resource aren't read.
+verify_with_key_lists(Signed, Resource, RespHeaders, RootKeys, Config) ->
+    case signing_keys(RootKeys, Config) of
+        {ok, SigningKeys} ->
+            case r3_hex_registry:decode_and_verify_signatures(Signed, Resource, SigningKeys) of
+                {ok, Payload} ->
+                    PayloadHash = crypto:hash(sha256, Payload),
+                    case check_freshness(RespHeaders, PayloadHash, SigningKeys) of
+                        {ok, ExpiresAt} -> {ok, PayloadHash, Payload, ExpiresAt};
+                        {error, _} = Error -> Error
+                    end;
+                {error, bad_signature} ->
+                    {error, untrusted_signature}
+            end;
+        error ->
+            {error, untrusted_signature}
+    end.
+
+%% @private
+%% A `304' of a repository with root keys is for the cached payload whose
+%% hash the caller gives as `repo_payload_hash'.
+check_not_modified(RespHeaders, Config) ->
+    Verify = maps:get(repo_verify, Config, true),
+    case maps:get(repo_root_keys, Config, undefined) of
+        RootKeys when Verify, RootKeys =/= undefined ->
+            case signing_keys(RootKeys, Config) of
+                {ok, SigningKeys} ->
+                    PayloadHash = hex_decode(maps:get(repo_payload_hash, Config, undefined)),
+                    check_freshness(RespHeaders, PayloadHash, SigningKeys);
+                error ->
+                    {error, untrusted_freshness}
+            end;
+        _ ->
+            {ok, undefined}
+    end.
+
+%% @private
+%% The time until which the freshness header of the response is valid goes
+%% to the caller in the headers, for the copy of the resource that it stores.
+freshness_expires(RespHeaders, undefined) ->
+    RespHeaders;
+freshness_expires(RespHeaders, ExpiresAt) ->
+    RespHeaders#{?FRESHNESS_EXPIRES_HEADER => integer_to_binary(ExpiresAt)}.
+
+%% @private
+check_freshness(RespHeaders, PayloadHash, SigningKeys) ->
+    Header = maps:get(?FRESHNESS_HEADER, RespHeaders, undefined),
+    r3_hex_registry:check_freshness(Header, PayloadHash, SigningKeys, #{}).
+
+%% @private
+signing_keys(RootKeys, Config) ->
+    case maps:get(repo_key_lists, Config, undefined) of
+        #{intermediate := _, signing := _} = KeyLists ->
+            case r3_hex_registry:unpack_key_lists(KeyLists, key_lists_opts(RootKeys, Config)) of
+                {ok, #{signing_keys := SigningKeys}} -> {ok, SigningKeys};
+                {error, _} -> error
+            end;
+        undefined ->
+            error
+    end.
+
+%% @private
+hex_encode(Binary) ->
+    <<<<(hex_digit(N))>> || <<N:4>> <= Binary>>.
+
+%% @private
+hex_digit(N) when N < 10 -> $0 + N;
+hex_digit(N) -> $a + N - 10.
+
+%% @private
+%% `undefined' for anything that isn't the hex encoding of a SHA-256 hash, so
+%% that it equals no payload hash
+hex_decode(<<Hex:64/binary>>) ->
+    try
+        <<<<(binary_to_integer(<<Digit>>, 16)):4>> || <<Digit>> <= Hex>>
+    catch
+        error:badarg -> undefined
+    end;
+hex_decode(_Other) ->
+    undefined.
+
+%% @private
+key_lists_opts(RootKeys, Config) ->
+    #{
+        root_keys => root_keys(RootKeys),
+        root_threshold => maps:get(repo_root_threshold, Config),
+        min_version => maps:get(repo_min_key_list_version, Config, 0)
+    }.
+
+%% @private
+root_keys(RootKeys) ->
+    [root_key(RootKey) || RootKey <- RootKeys].
+
+%% @private
+%% A root key is a P-256 or a P-384 key
+root_key(Pem) ->
+    case public_key:pem_decode(Pem) of
+        [{'SubjectPublicKeyInfo', Der, not_encrypted}] ->
+            case r3_hex_registry:public_key_algorithm(Der) of
+                {ok, Algorithm} ->
+                    #{algorithm => Algorithm, public_key => Der, status => 'KEY_ACTIVE'};
+                error ->
+                    erlang:error({bad_root_key, Pem})
+            end;
+        _ ->
+            erlang:error({bad_root_key, Pem})
+    end.
+
+%% @private
+%% Organization repositories use the key lists of their repository, so the
+%% files are fetched without `repo_organization' and without `repo_key'.
+get_key_lists(Config) ->
+    Config1 = Config#{repo_organization => undefined},
+    case get_key_list(Config1, "intermediate") of
+        {ok, Intermediate} ->
+            case get_key_list(Config1, "signing") of
+                {ok, Signing} -> {ok, #{intermediate => Intermediate, signing => Signing}};
+                {error, _} = Error -> Error
+            end;
+        {error, _} = Error ->
+            Error
+    end.
+
+%% @private
+get_key_list(Config, Name) ->
+    case get(Config, build_url(Config, ["keys", Name]), #{}) of
+        {ok, {200, _RespHeaders, Body}} -> {ok, Body};
+        _Other -> {error, key_list_unavailable}
     end.
 
 %% @private

@@ -1,4 +1,4 @@
-%% Vendored from hex_core v0.20.1, do not edit manually
+%% Vendored from hex_core v0.22.0, do not edit manually
 
 %% @doc
 %% Hex HTTP API
@@ -64,9 +64,11 @@ join_path_segments(Segments) ->
 
 %% @private
 %% Raises `badarg' for a segment that is not valid UTF-8, so every OTP release
-%% rejects the same input.
+%% rejects the same input, and for an empty segment, because a server that
+%% drops empty segments routes the path to the parent collection.
 encode_path_segment(Segment) ->
     case unicode:characters_to_binary(Segment) of
+        <<>> -> error(badarg, [Segment]);
         <<".">> -> <<"%2E">>;
         <<"..">> -> <<"%2E%2E">>;
         Binary when is_binary(Binary) -> quote(Binary);
@@ -175,10 +177,10 @@ to_list(Str) -> unicode:characters_to_list(Str).
 %% TODO: not needed after exdoc is fixed
 %% @private
 detect_otp_error({ok, {401, Headers, Body}}) ->
-    case maps:get(<<"www-authenticate">>, Headers, nil) of
-        <<"Bearer realm=\"hex\", error=\"totp_required\"", _/binary>> ->
+    case r3_hex_http:bearer_error(Headers) of
+        <<"totp_required">> ->
             {error, otp_required};
-        <<"Bearer realm=\"hex\", error=\"invalid_totp\"", _/binary>> ->
+        <<"invalid_totp">> ->
             {error, invalid_totp};
         _ ->
             {ok, {401, Headers, Body}}
