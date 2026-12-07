@@ -18,7 +18,8 @@
 %% @doc
 %% Adds the stored key lists of the repository to `Config' as
 %% `repo_key_lists', after updating them when they are missing, expired or
-%% were updated more than a day ago.
+%% were updated more than a day ago. The key lists of an update in this run
+%% are used for the rest of the run, also when they couldn't be stored.
 -spec config(rebar_hex_repos:repo(), rebar_state:t()) ->
     {ok, rebar_hex_repos:repo()} | {error, {key_lists, term()}}.
 config(Config, State) ->
@@ -26,10 +27,15 @@ config(Config, State) ->
         undefined ->
             {ok, Config};
         Trust ->
-            Stored = read(Trust, State),
-            case needs_update(Stored) andalso not updated(Trust) of
-                true -> update(Config, Trust, Stored, State);
-                false -> {ok, with_key_lists(Config, Stored)}
+            case get({?MODULE, updated, Trust}) of
+                {ok, Entry} ->
+                    {ok, with_key_lists(Config, Entry)};
+                Updated ->
+                    Stored = read(Trust, State),
+                    case needs_update(Stored) andalso Updated =:= undefined of
+                        true -> update(Config, Trust, Stored, State);
+                        false -> {ok, with_key_lists(Config, Stored)}
+                    end
             end
     end.
 
@@ -89,7 +95,7 @@ needs_update(#{updated_at := UpdatedAt, expires_at := ExpiresAt}) ->
     Now - UpdatedAt > ?MAX_AGE orelse ExpiresAt =< Now.
 
 updated(Trust) ->
-    get({?MODULE, updated, Trust}) =:= true.
+    get({?MODULE, updated, Trust}) =/= undefined.
 
 update(Config, Trust, Stored, State) ->
     put({?MODULE, updated, Trust}, true),
@@ -100,6 +106,7 @@ update(Config, Trust, Stored, State) ->
             maybe_warn_retiring(Info, Config),
             Entry = KeyLists#{updated_at => UpdatedAt, expires_at => expires_at(KeyLists)},
             write(Trust, Entry, State),
+            put({?MODULE, updated, Trust}, {ok, Entry}),
             {ok, with_key_lists(Config, Entry)};
         {error, Reason} ->
             case Stored of

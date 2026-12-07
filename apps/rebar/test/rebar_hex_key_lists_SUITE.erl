@@ -10,7 +10,8 @@
 -define(HTTP, rebar_hex_key_lists_SUITE_http).
 -define(REPO_URL, <<"http://repo.test">>).
 
-all() -> [fetches_and_stores, uses_stored, updates_stale, keeps_stored_on_failure,
+all() -> [fetches_and_stores, uses_stored, updates_stale, uses_updated_when_not_stored,
+          keeps_stored_on_failure,
           fails_without_stored, refresh_once_per_run, no_root_keys,
           revoked_drops_packages, update_package_refreshes].
 
@@ -62,6 +63,22 @@ updates_stale(Config) ->
     new_run(),
     {ok, RepoConfig} = rebar_hex_key_lists:config(repo_config(Keys), rebar_state:new()),
     ?assertEqual(KeyLists, maps:get(repo_key_lists, RepoConfig)),
+    ?assertEqual(4, key_list_requests()).
+
+uses_updated_when_not_stored(Config) ->
+    Keys = ?config(keys, Config),
+    serve_key_lists(3, Keys, [{signing, 'KEY_ACTIVE'}]),
+    {ok, _} = rebar_hex_key_lists:config(repo_config(Keys), rebar_state:new()),
+    %% A directory in place of the stored file fails reading and writing it
+    [Path] = stored_files(Config),
+    ok = file:delete(Path),
+    ok = file:make_dir(Path),
+    KeyLists = serve_key_lists(4, Keys, [{signing, 'KEY_ACTIVE'}]),
+    new_run(),
+    {ok, First} = rebar_hex_key_lists:config(repo_config(Keys), rebar_state:new()),
+    {ok, Second} = rebar_hex_key_lists:config(repo_config(Keys), rebar_state:new()),
+    ?assertEqual(KeyLists, maps:get(repo_key_lists, First)),
+    ?assertEqual(KeyLists, maps:get(repo_key_lists, Second)),
     ?assertEqual(4, key_list_requests()).
 
 keeps_stored_on_failure(Config) ->
