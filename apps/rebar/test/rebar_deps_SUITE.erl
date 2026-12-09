@@ -7,7 +7,7 @@ all() -> [sub_app_deps, newly_added_dep, newly_added_after_empty_lock, no_deps_e
           http_proxy_settings, https_proxy_settings,
           http_os_proxy_settings, https_os_proxy_settings,
           http_no_proxy_settings, https_no_proxy_settings,
-          no_proxy_os_env_settings,
+          no_proxy_os_env_settings, offline_proxy_settings,
           top_override, {group, git}, {group, pkg},
           deps_cmd_needs_update_called, valid_dep_names, invalid_dep_names,
           invalid_dep_name
@@ -137,6 +137,21 @@ init_per_testcase(https_os_proxy_settings, Config) ->
             rebar_test_utils:create_config(GlobalConfigDir, []),
             rebar_test_utils:init_rebar_state(Config)
     end;
+init_per_testcase(offline_proxy_settings, Config) ->
+    Priv = ?config(priv_dir, Config),
+    GlobalDir = filename:join(Priv, "global"),
+    GlobalConfigDir = filename:join([GlobalDir, ".config", "rebar3"]),
+    GlobalConfig = filename:join([GlobalDir, ".config", "rebar3", "rebar.config"]),
+
+    meck:new(rebar_dir, [passthrough]),
+    meck:expect(rebar_dir, global_config, fun() -> GlobalConfig end),
+    meck:expect(rebar_dir, global_cache_dir, fun(_) -> GlobalDir end),
+
+    Offline = os:getenv("REBAR_OFFLINE"),
+    os:putenv("REBAR_OFFLINE", "1"),
+    os:putenv("https_proxy", "http://localhost:4321"),
+    rebar_test_utils:create_config(GlobalConfigDir, []),
+    rebar_test_utils:init_rebar_state([{offline_env, Offline} | Config]);
 init_per_testcase(deps_cmd_needs_update_called, Config) ->
     rebar_test_utils:init_rebar_state(Config);
 init_per_testcase(http_no_proxy_settings, Config) ->
@@ -211,6 +226,15 @@ end_per_testcase(http_os_proxy_settings, Config) ->
     meck:unload(rebar_dir),
     Config;
 end_per_testcase(https_os_proxy_settings, Config) ->
+    os:putenv("https_proxy", ""),
+    application:unset_env(rebar, no_proxy),
+    meck:unload(rebar_dir),
+    Config;
+end_per_testcase(offline_proxy_settings, Config) ->
+    case ?config(offline_env, Config) of
+        false -> os:unsetenv("REBAR_OFFLINE");
+        Offline -> os:putenv("REBAR_OFFLINE", Offline)
+    end,
     os:putenv("https_proxy", ""),
     application:unset_env(rebar, no_proxy),
     meck:unload(rebar_dir),
@@ -552,6 +576,20 @@ https_no_proxy_settings(_Config) ->
     %% Assert https_proxy is set with no_proxy list from config
     ?assertEqual({ok,{{"localhost", 1234}, ["localhost", "example.com"]}},
                  httpc:get_option(https_proxy, rebar)).
+
+%% In offline mode no request is made, so the proxy variables are not used,
+%% not even when they are invalid on purpose, to catch downloads (#2887).
+offline_proxy_settings(_Config) ->
+    Before = httpc:get_option(https_proxy, rebar),
+    rebar_utils:set_httpc_options(),
+    rebar3:init_config(),
+    ?assertEqual(Before, httpc:get_option(https_proxy, rebar)),
+
+    %% the value pkgsrc sets to forbid downloads outside of its fetch phase
+    os:putenv("https_proxy", "downloads-forbidden-except-during-fetch"),
+    ?assertEqual(ok, rebar_utils:set_httpc_options()),
+    rebar3:init_config(),
+    ?assertEqual(Before, httpc:get_option(https_proxy, rebar)).
 
 no_proxy_os_env_settings(_Config) ->
     %% Load config (no_proxy comes from OS env, proxy from config)
