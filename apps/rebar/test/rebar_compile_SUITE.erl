@@ -29,7 +29,8 @@ all() ->
      dont_recompile_when_opts_dont_change, dont_recompile_yrl_or_xrl,
      delete_beam_if_source_deleted,
      deps_in_path, checkout_priority, highest_version_of_pkg_dep,
-     parse_transform_test, erl_first_files_test, mib_test,
+     parse_transform_test, bare_compile_paths_separator,
+     erl_first_files_test, mib_test,
      umbrella_mib_first_test, deps_mib_test,
      only_default_transitive_deps, clean_all,
      clean_specific, profile_deps, deps_build_in_prod, only_deps,
@@ -1451,6 +1452,56 @@ parse_transform_test(Config) ->
 
     EbinDir = filename:join([AppDir, "_build", "default", "lib", Name, "ebin"]),
     true = filelib:is_file(filename:join([EbinDir, "pascal.beam"])).
+
+%% `bare compile --paths' splits its value on spaces by default (mix relies on
+%% this) and on the `--separator' value when one is given.
+bare_compile_paths_separator(Config) ->
+    AppDir = ?config(apps, Config),
+    PrivDir = ?config(priv_dir, Config),
+    Name = rebar_test_utils:create_random_name("bare_paths_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [kernel, stdlib]),
+    OutDir = filename:join(PrivDir, Name ++ "_out"),
+    %% Each run needs parse transforms that were never loaded before: a module
+    %% that is already loaded is found whether or not --paths is honoured.
+    %% Every parse transform lives in its own ebin dir, so compiling the app
+    %% only works if all those dirs were put on the code path.
+    MakePts = fun(Tag) ->
+        [begin
+             Mod = Name ++ "_" ++ Tag ++ "_" ++ Suffix,
+             Ebin = filename:join([PrivDir, Mod, "ebin"]),
+             Src = filename:join([PrivDir, Mod, Mod ++ ".erl"]),
+             ok = filelib:ensure_dir(filename:join(Ebin, "dummy")),
+             ok = file:write_file(Src, ["-module(", Mod, ").\n"
+                                        "-export([parse_transform/2]).\n"
+                                        "parse_transform(Forms, _) -> Forms.\n"]),
+             {ok, _} = compile:file(Src, [{outdir, Ebin}, return_errors]),
+             {list_to_atom(Mod), Ebin}
+         end || Suffix <- ["a", "b"]]
+    end,
+    BareCompile = fun(Pts, PathsArgs) ->
+        RebarConfig = [{erl_opts, [{parse_transform, Mod} || {Mod, _} <- Pts]}],
+        catch rebar_test_utils:run_and_check(
+                Config, RebarConfig,
+                ["bare", "compile", "--outdir", OutDir | PathsArgs], return)
+    end,
+
+    [{_, EbinA1}, {_, EbinB1}] = Pts1 = MakePts("space"),
+    ?assertMatch({ok, _},
+                 BareCompile(Pts1, ["--paths", EbinA1 ++ " " ++ EbinB1])),
+
+    %% Neither a colon (Windows paths contain one after the drive letter) nor
+    %% a comma (rebar3 splits tasks on commas in its command line).
+    [{_, EbinA2}, {_, EbinB2}] = Pts2 = MakePts("semicolon"),
+    ?assertMatch({ok, _},
+                 BareCompile(Pts2, ["--paths", EbinA2 ++ ";" ++ EbinB2,
+                                    "--separator", ";"])),
+
+    %% Without --separator, the semicolon-joined value is a single wildcard
+    %% that matches nothing, so the parse transforms can't be found.
+    [{_, EbinA3}, {_, EbinB3}] = Pts3 = MakePts("nosep"),
+    ?assertNotMatch({ok, _},
+                    BareCompile(Pts3, ["--paths", EbinA3 ++ ";" ++ EbinB3])).
 
 erl_first_files_test(Config) ->
     AppDir = ?config(apps, Config),
