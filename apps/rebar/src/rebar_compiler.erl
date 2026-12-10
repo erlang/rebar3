@@ -55,10 +55,12 @@ analyze_all({Compiler, G}, Apps) ->
     %% then cover the include files in the digraph to update them
     %% then propagate?
     Contexts = gather_contexts(Compiler, Apps),
-    AppRes = [analyze_app({Compiler, G}, Contexts, AppInfo) || AppInfo <- Apps],
-    {AppOutPaths, AbsSources} = lists:unzip(AppRes),
     SrcExt = maps:get(src_ext, Contexts),
     OutExt = maps:get(artifact_exts, Contexts),
+    Changed = rebar_compiler_dag:sources_with_updated_deps(G, SrcExt, OutExt),
+    AppRes = [analyze_app({Compiler, G}, Contexts, AppInfo, Changed)
+              || AppInfo <- Apps],
+    {AppOutPaths, AbsSources} = lists:unzip(AppRes),
 
     rebar_compiler_dag:prune(
         G, SrcExt, OutExt, lists:append(AbsSources), lists:append(AppOutPaths)
@@ -184,7 +186,7 @@ gather_in_dirs([{AppInfo, Ctx} | Rest], Acc) ->
     AbsSrc = [filename:join(BaseDir, SrcDir) || SrcDir <- SrcDirs],
     gather_in_dirs(Rest, AbsSrc ++ AbsIncl ++ Acc).
 
-analyze_app({Compiler, G}, Contexts, AppInfo) ->
+analyze_app({Compiler, G}, Contexts, AppInfo, Changed) ->
     AppName = rebar_app_info:name(AppInfo),
     BaseDir = rebar_utils:to_list(rebar_app_info:dir(AppInfo)),
     OutDir = rebar_utils:to_list(rebar_app_info:out_dir(AppInfo)),
@@ -200,7 +202,7 @@ analyze_app({Compiler, G}, Contexts, AppInfo) ->
     InDirs = maps:get(in_dirs, Contexts),
     %% Run the analysis
     rebar_compiler_dag:populate_sources(
-        G, Compiler, InDirs, AbsSources, DepOpts
+        G, Compiler, InDirs, AbsSources, DepOpts, Changed
     ),
     {[{filename:join([BaseDir, SrcDir]), ArtifactDir} || SrcDir <- SrcDirs],
      AbsSources}.
