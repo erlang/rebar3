@@ -107,6 +107,10 @@ download(TmpDir, Pkg={pkg, Name, Vsn, _OldHash, _Hash, Repo}, State, _ResourceSt
             %% overwrite the etag if it exists so it is not relied on again
             store_etag_in_cache(ETagPath, <<>>),
             ?PRV_ERROR({bad_registry_checksum, Name, Vsn, Expected, Found});
+        {offline_not_cached, _, _, _} = Reason ->
+            ?PRV_ERROR(Reason);
+        {error, {hex_tarball, Reason}} ->
+            ?PRV_ERROR({bad_tarball, Name, Vsn, CachePath, Reason});
         Result ->
             Result
     end.
@@ -125,10 +129,17 @@ make_vsn(_, _) ->
     {error, "Replacing version of type pkg not supported."}.
 
 format_error({bad_registry_checksum, Name, Vsn, Expected, Found}) ->
-    io_lib:format("The checksum for package at ~ts-~ts (~ts) does not match the "
-                  "checksum expected from the registry (~ts). "
+    io_lib:format("The checksum for package at ~ts-~ts (~64.16.0B) does not match the "
+                  "checksum expected from the registry (~64.16.0B). "
                   "Run `rebar3 do unlock ~ts, update` and then try again.",
-                  [Name, Vsn, Found, Expected, Name]).
+                  [Name, Vsn, Found, Expected, Name]);
+format_error({offline_not_cached, Name, Vsn, CachePath}) ->
+    io_lib:format("Package ~ts-~ts is not in the local package cache (~ts) "
+                  "and offline mode is enabled.",
+                  [Name, Vsn, CachePath]);
+format_error({bad_tarball, Name, Vsn, CachePath, Reason}) ->
+    io_lib:format("Failed to unpack package ~ts-~ts from ~ts: ~ts",
+                  [Name, Vsn, CachePath, rebar_packages:format_tarball_error(Reason)]).
 
 %%------------------------------------------------------------------------------
 %% @doc
@@ -211,9 +222,30 @@ store_etag_in_cache(Path, ETag) ->
       ETagPath :: file:name(),
       UpdateETag :: boolean(),
       Res :: ok | {unexpected_hash, integer(), integer()} | {fetch_fail, binary(), binary()}
-           | {bad_registry_checksum, integer(), integer()} | {error, _}.
-cached_download(TmpDir, CachePath, Pkg={pkg, Name, Vsn, _OldHash, _Hash, RepoConfig}, _State, ETag,
+           | {bad_registry_checksum, integer(), integer()}
+           | {offline_not_cached, binary(), binary(), file:name()} | {error, _}.
+cached_download(TmpDir, CachePath, Pkg={pkg, Name, Vsn, _OldHash, _Hash, _RepoConfig}, State, ETag,
                 ETagPath, UpdateETag) ->
+    case rebar_state:get(State, offline, false) of
+        true ->
+            %% Never go to the network in offline mode, but use a package that
+            %% is already in the cache, whether rebar3 downloaded it earlier or
+            %% the tarball was put there by hand (for example by a distribution
+            %% building packages without network access). It is checked
+            %% against the expected checksum as usual.
+            case filelib:is_regular(CachePath) of
+                true ->
+                    ?DEBUG("Offline mode, using cached file at ~ts", [CachePath]),
+                    serve_from_cache(TmpDir, CachePath, Pkg);
+                false ->
+                    {offline_not_cached, Name, Vsn, CachePath}
+            end;
+        false ->
+            cached_download_online(TmpDir, CachePath, Pkg, ETag, ETagPath, UpdateETag)
+    end.
+
+cached_download_online(TmpDir, CachePath, Pkg={pkg, Name, Vsn, _OldHash, _Hash, RepoConfig},
+                       ETag, ETagPath, UpdateETag) ->
     ?DEBUG("Making request to get package ~ts from repo ~ts",
            [Name, rebar_hex_repos:format_repo(RepoConfig)]),
     case request(RepoConfig, Name, Vsn, ETag) of
