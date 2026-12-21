@@ -18,14 +18,21 @@
          exclude_and_extra/1,
          cli_args/1,
          single_app_succ_typing/1,
+         ignore_warnings/1,
+         list_unused_filters/1,
          extra_src_dirs/1,
          no_existing_incremental_plt/1,
          update_incremental_plt/1,
-         incremental_cli_args/1]).
+         incremental_cli_args/1,
+         incremental_ignore_warnings/1]).
 
 -include_lib("common_test/include/ct.hrl").
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("kernel/include/file.hrl").
+
+-define(IGNORED, "Ignored ~b warnings matching the ignore_warnings filters").
+-define(NO_FILES, "No ignore_warnings files match ~ts").
+-define(UNUSED, "Unused ignore_warnings filter: ~tp").
 
 suite() ->
     [].
@@ -80,6 +87,8 @@ groups() ->
     [{empty, [empty_base_plt, empty_app_plt, empty_app_succ_typings]},
      {build_and_check, [cli_args,
                         single_app_succ_typing,
+                        ignore_warnings,
+                        list_unused_filters,
                         build_release_plt,
                         plt_apps_option,
                         exclude_and_extra,
@@ -87,7 +96,8 @@ groups() ->
      {update, [update_base_plt, update_app_plt]},
      {incremental, [no_existing_incremental_plt,
                     update_incremental_plt,
-                    incremental_cli_args]}].
+                    incremental_cli_args,
+                    incremental_ignore_warnings]}].
 
 empty_base_plt(Config) ->
     AppDir = ?config(apps, Config),
@@ -431,6 +441,89 @@ single_app_succ_typing(Config) ->
     {ok, _} =
         rebar3:run(rebar_state:new(State, RebarConfig, AppDir), Command2).
 
+ignore_warnings(Config) ->
+    AppDir = ?config(apps, Config),
+    [{dialyzer, Opts}] = ?config(rebar_config, Config),
+
+    Name = rebar_test_utils:create_random_name("app1_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [erts]),
+    Module = write_warnings_module(AppDir, Name),
+    %% filters see the files relative to the project root
+    Contract = {warn_contract_types,
+                {filename:join("src", Module ++ ".erl"), '_'}, '_'},
+    Match = {warn_matching, '_', {pattern_match, [{prefix, "pattern "}, '_']}},
+    write_filters(filename:join([AppDir, "dialyzer", "contract.terms"]),
+                  [Contract]),
+    write_filters(filename:join([AppDir, "dialyzer", "match.terms"]), [Match]),
+    ok = file:write_file(filename:join(AppDir, "bad.terms"), "not a term"),
+    Run = fun(Ignore) ->
+                  RebarConfig = [{dialyzer,
+                                  [{ignore_warnings, Ignore} | Opts]}],
+                  meck:reset(rebar_log),
+                  rebar_test_utils:run_and_check(Config, RebarConfig,
+                                                 ["dialyzer"], return)
+          end,
+
+    meck:new(rebar_log, [no_link, passthrough]),
+    try
+        %% the two warnings of the module
+        {error, {rebar_prv_dialyzer, {dialyzer_warnings, 2}}} = Run([]),
+        ?assertEqual([], logged(info, ?IGNORED)),
+
+        %% a file, relative to the project root
+        {error, {rebar_prv_dialyzer, {dialyzer_warnings, 1}}} =
+            Run("dialyzer/contract.terms"),
+        ?assertEqual([[1]], logged(info, ?IGNORED)),
+
+        %% a wildcard, a list of files, and filters in rebar.config
+        {ok, _} = Run("dialyzer/*.terms"),
+        ?assertEqual([[2]], logged(info, ?IGNORED)),
+        {ok, _} = Run(["dialyzer/contract.terms", "dialyzer/match.terms"]),
+        {ok, _} = Run(["dialyzer/match.terms", Contract]),
+        {ok, _} = Run([Contract, Match]),
+
+        %% a wildcard without files
+        {error, {rebar_prv_dialyzer, {dialyzer_warnings, 2}}} =
+            Run("no_such_dir/*.terms"),
+        ?assertEqual([["no_such_dir/*.terms"]], logged(warn, ?NO_FILES)),
+
+        %% a file that is not made of terms
+        {error, {rebar_prv_dialyzer, {error_processing_apps, _}}} =
+            Run("bad.terms")
+    after
+        meck:unload(rebar_log)
+    end.
+
+list_unused_filters(Config) ->
+    AppDir = ?config(apps, Config),
+    [{dialyzer, Opts}] = ?config(rebar_config, Config),
+
+    Name = rebar_test_utils:create_random_name("app1_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [erts]),
+    _ = write_warnings_module(AppDir, Name),
+    Used = [{warn_contract_types, '_', '_'}, {warn_matching, '_', '_'}],
+    Unused = {warn_matching, {"src/other.erl", '_'}, '_'},
+    RebarConfig = [{dialyzer, [{ignore_warnings, Used ++ [Unused]},
+                               {list_unused_filters, true} | Opts]}],
+
+    meck:new(rebar_log, [no_link, passthrough]),
+    try
+        rebar_test_utils:run_and_check(Config, RebarConfig, ["dialyzer"],
+                                       {ok, [{app, Name}]}),
+        ?assertEqual([[Unused]], logged(warn, ?UNUSED)),
+
+        %% with --app, the other filters can be for the rest of the project
+        meck:reset(rebar_log),
+        rebar_test_utils:run_and_check(Config, RebarConfig,
+                                       ["dialyzer", "--app=" ++ Name],
+                                       {ok, [{app, Name}]}),
+        ?assertEqual([], logged(warn, ?UNUSED))
+    after
+        meck:unload(rebar_log)
+    end.
+
 extra_src_dirs(Config) ->
     AppDir = ?config(apps, Config),
     State = ?config(state, Config),
@@ -580,7 +673,51 @@ incremental_cli_args(Config) ->
     end,
     ok.
 
+incremental_ignore_warnings(Config) ->
+    AppDir = ?config(apps, Config),
+    [{dialyzer, Opts}] = ?config(rebar_config, Config),
+
+    Name = rebar_test_utils:create_random_name("app1_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [erts]),
+    _ = write_warnings_module(AppDir, Name),
+    Filter = {warn_contract_types, '_', '_'},
+    RebarConfig = [{dialyzer, [incremental,
+                               {ignore_warnings, [Filter]} | Opts]}],
+
+    %% only the warning that no filter matches
+    {error, {rebar_prv_dialyzer, {dialyzer_warnings, 1}}} =
+        rebar_test_utils:run_and_check(Config, RebarConfig, ["dialyzer"],
+                                       return).
+
 %% Helpers
+
+%% Writes a module with two warnings, a spec that does not match its
+%% success typing and a pattern that cannot match, and returns its name.
+write_warnings_module(AppDir, Name) ->
+    Module = Name ++ "_warnings",
+    File = filename:join([AppDir, "src", Module ++ ".erl"]),
+    ok = file:write_file(File, ["-module(", Module, ").\n"
+                                "-export([f/0, g/1]).\n"
+                                "-spec f() -> atom().\n"
+                                "f() -> 1.\n"
+                                "g(X) when is_integer(X) ->\n"
+                                "    case X of\n"
+                                "        a -> no;\n"
+                                "        _ -> yes\n"
+                                "    end.\n"]),
+    Module.
+
+write_filters(File, Filters) ->
+    ok = filelib:ensure_dir(File),
+    ok = file:write_file(File, [io_lib:format("~tp.~n", [Filter])
+                                || Filter <- Filters]).
+
+%% The arguments of the messages logged at Level with Format.
+logged(Level, Format) ->
+    [Args || {_, {rebar_log, log, [L, F, Args]}, _}
+                 <- meck:history(rebar_log),
+             L =:= Level, F =:= Format].
 
 erts_files() ->
     ErtsDir = filename:join(code:lib_dir(erts), "ebin"),

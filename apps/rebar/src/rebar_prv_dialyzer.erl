@@ -88,9 +88,26 @@ desc() ->
     "`output_format` - configure whether the dialyzer_warnings file will have "
     "the `raw` or `formatted` output\n"
     "`incremental` - incremental analysis mode, defaults to `false`\n"
+    "`ignore_warnings` - filters for the warnings of the analysis to "
+    "ignore: a file of filters, or a list of files and filters\n"
+    "`list_unused_filters` - warn about the filters that matched no warning "
+    "when the whole project is analyzed, defaults to `false`\n"
     "\n"
     "For example, to warn on unmatched returns: \n"
     "{dialyzer, [{warnings, [unmatched_returns]}]}.\n"
+    "\n"
+    "A filter is matched against the raw warnings, "
+    "`{Tag, {File, Location}, {Warning, Arguments}}`, with `File` relative "
+    "to the project root: `'_'` matches any term and `{prefix, String}` any "
+    "string that starts with `String`. A file of filters has one filter per "
+    "term, and is given by its name or by a wildcard, relative to the "
+    "project root. For example, to use the filters of dialyzer/*.terms and "
+    "to ignore the pattern match warnings of src/legacy.erl:\n"
+    "{dialyzer, [{ignore_warnings, [\"dialyzer/*.terms\",\n"
+    "                               {warn_matching, {\"src/legacy.erl\", '_'}, "
+    "'_'}]}]}.\n"
+    "`{output_format, raw}` writes the raw warnings to the warnings file. "
+    "Their tags and arguments can change between OTP releases.\n"
     "\n"
     "*The direct dependent applications are listed in `applications` and "
     "`included_applications` of their .app files.\n"
@@ -559,7 +576,7 @@ incremental(Args, State, Plt, Output) ->
             {files, ordsets:from_list(PLTFiles ++ WarningFiles)},
             {warning_files, WarningFiles}
             | PltOpts],
-    run_dialyzer(State1, Opts, Output).
+    run_dialyzer(State1, Opts, Output, ignore_filters(State1)).
 
 succ_typings(Args, State, Plt, Output) ->
     case proplists:get_value(succ_typings, Args) of
@@ -581,7 +598,7 @@ succ_typings_(State, Plt, Output, Files) ->
             {from, byte_code},
             {files, Files},
             {init_plt, Plt}],
-    run_dialyzer(State, Opts, Output).
+    run_dialyzer(State, Opts, Output, ignore_filters(State)).
 
 succ_typing_apps(undefined, ProjApps) ->
     ProjApps;
@@ -604,6 +621,9 @@ proj_files(SingleApp, State) ->
     get_files(State, "project warning", Apps, PltApps, [], PltMods, ExtraDirs).
 
 run_dialyzer(State, Opts, Output) ->
+    run_dialyzer(State, Opts, Output, []).
+
+run_dialyzer(State, Opts, Output, Filters) ->
     {Args, _} = rebar_state:command_parsed_args(State),
     %% dialyzer uses command-line option `--statistics` for enabling
     %% additional info about progress of execution, but internally
@@ -620,8 +640,8 @@ run_dialyzer(State, Opts, Output) ->
                      {timing, Timing} |
                      Opts],
             ?DEBUG("Running dialyzer with options: ~p~n", [Opts2]),
-            Warnings = format_warnings(rebar_state:opts(State),
-                                       Output, dialyzer:run(Opts2)),
+            Kept = ignore_warnings(State, Filters, dialyzer:run(Opts2)),
+            Warnings = format_warnings(rebar_state:opts(State), Output, Kept),
             {Warnings, State};
         false ->
             Opts2 = [{warnings, no_warnings()},
@@ -641,6 +661,104 @@ legacy_warnings(Warnings) ->
             [Warning || Warning <- Warnings, Warning =/= no_unknown];
         _ ->
             Warnings
+    end.
+
+%% The `ignore_warnings' filters: those in its files and those given in
+%% rebar.config.
+ignore_filters(State) ->
+    Dir = rebar_state:dir(State),
+    Items = ignore_items(get_config(State, ignore_warnings, [])),
+    lists:append([item_filters(Dir, Item) || Item <- Items]).
+
+ignore_items([C | _] = Wildcard) when is_integer(C) -> [Wildcard];
+ignore_items(Items) when is_list(Items) -> Items;
+ignore_items(Filter) -> [Filter].
+
+%% A string gives files of filters, by name or by a wildcard relative to the
+%% project root.
+item_filters(Dir, [C | _] = Wildcard) when is_integer(C) ->
+    Files = wildcard_files(Dir, Wildcard),
+    lists:append([read_filters(File) || File <- Files]);
+item_filters(_Dir, Filter) ->
+    [Filter].
+
+wildcard_files(Dir, Wildcard) ->
+    case filelib:wildcard(Wildcard, Dir) of
+        [] ->
+            ?WARN("No ignore_warnings files match ~ts", [Wildcard]),
+            [];
+        Files ->
+            [filename:join(Dir, File) || File <- Files]
+    end.
+
+read_filters(File) ->
+    case file:consult(File) of
+        {ok, Filters} ->
+            Filters;
+        {error, Reason} ->
+            Error = io_lib:format("Could not read the filters in ~ts: ~ts",
+                                  [format_path(File),
+                                   file:format_error(Reason)]),
+            throw({dialyzer_error, Error})
+    end.
+
+%% Drops the warnings that match a filter, and reports how many it dropped
+%% and, with `list_unused_filters', the filters that matched none.
+ignore_warnings(_State, [], Warnings) ->
+    Warnings;
+ignore_warnings(State, Filters, Warnings) ->
+    Dir = rebar_state:dir(State),
+    Matches = [{Warning, matching_filters(Filters, relative_file(Dir, Warning))}
+               || Warning <- Warnings],
+    Kept = [Warning || {Warning, []} <- Matches],
+    report_ignored(length(Warnings) - length(Kept)),
+    Used = lists:append([Matching || {_, Matching} <- Matches]),
+    report_unused(State, [Filter || Filter <- Filters,
+                                    not lists:member(Filter, Used)]),
+    Kept.
+
+matching_filters(Filters, Warning) ->
+    [Filter || Filter <- Filters, filter_match(Filter, Warning)].
+
+%% Filters see the file of a warning relative to the project root.
+relative_file(Dir, {Tag, {File, Location}, Warning}) when is_list(File) ->
+    case rebar_file_utils:path_from_ancestor(File, Dir) of
+        {ok, Relative} -> {Tag, {Relative, Location}, Warning};
+        {error, badparent} -> {Tag, {File, Location}, Warning}
+    end;
+relative_file(_Dir, Warning) ->
+    Warning.
+
+%% `'_'' matches any term and `{prefix, Prefix}' any string that starts
+%% with `Prefix'; tuples and lists match element by element.
+filter_match('_', _) ->
+    true;
+filter_match({prefix, Prefix}, Value) when is_list(Prefix), is_list(Value) ->
+    lists:prefix(Prefix, Value);
+filter_match(Filter, Value) when tuple_size(Filter) =:= tuple_size(Value) ->
+    filter_match(tuple_to_list(Filter), tuple_to_list(Value));
+filter_match([Filter | Filters], [Value | Values]) ->
+    filter_match(Filter, Value) andalso filter_match(Filters, Values);
+filter_match(Filter, Value) ->
+    Filter =:= Value.
+
+report_ignored(0) ->
+    ok;
+report_ignored(Count) ->
+    ?INFO("Ignored ~b warnings matching the ignore_warnings filters", [Count]).
+
+%% With `--app', the filters for the rest of the project match nothing.
+report_unused(State, Unused) ->
+    {Args, _} = rebar_state:command_parsed_args(State),
+    WholeProject = not proplists:is_defined(app, Args),
+    case get_config(State, list_unused_filters, false) of
+        true when WholeProject ->
+            lists:foreach(fun(Filter) ->
+                                  ?WARN("Unused ignore_warnings filter: ~tp",
+                                        [Filter])
+                          end, Unused);
+        _ ->
+            ok
     end.
 
 format_warnings(Opts, Output, Warnings) ->
