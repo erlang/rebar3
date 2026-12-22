@@ -19,6 +19,7 @@ all() ->
      recompile_when_src_changes_in_the_same_second,
      recompile_when_hrl_changes_in_the_same_second,
      recompile_when_recursive_hrl_changes,
+     recompile_when_nested_hrl_is_added,
      recompile_extra_when_hrl_in_src_changes,
      recompile_when_opts_included_hrl_changes,
      recompile_when_foreign_included_hrl_changes,
@@ -821,6 +822,50 @@ recompile_when_recursive_hrl_changes(Config) ->
     ?assert(ModTime =/= NewModTime),
     ok.
 
+
+recompile_when_nested_hrl_is_added(Config) ->
+    AppDir = ?config(apps, Config),
+    Name = rebar_test_utils:create_random_name("app1_"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(AppDir, Name, Vsn, [kernel, stdlib]),
+
+    Src = filename:join([AppDir, "src", "nested_header.erl"]),
+    Outer = filename:join([AppDir, "src", "outer.hrl"]),
+    Inner = filename:join([AppDir, "src", "inner.hrl"]),
+    ok = file:write_file(Src, <<"-module(nested_header).\n"
+                                "-export([version/0]).\n"
+                                "-include(\"outer.hrl\").\n"
+                                "version() -> ?VERSION.\n">>),
+    ok = file:write_file(Outer, <<"-define(VERSION, 1).\n">>),
+    ok = file:write_file(Inner, <<"-define(VERSION, 2).\n">>),
+    SetTime = fun(File, Seconds) ->
+        Time = {{2020, 1, 1}, {0, 0, Seconds}},
+        ok = file:write_file_info(File, #file_info{mtime = Time})
+    end,
+    lists:foreach(fun(File) -> SetTime(File, 0) end, [Src, Outer, Inner]),
+    rebar_test_utils:run_and_check(Config, [], ["compile"], {ok, [{app, Name}]}),
+    Beam = filename:join([AppDir, "_build", "default", "lib", Name, "ebin",
+                          "nested_header.beam"]),
+    {ok, {nested_header, InitialMd5}} = beam_lib:md5(Beam),
+    SetTime(Beam, 1),
+
+    ok = file:write_file(Outer, <<"-include(\"inner.hrl\").\n">>),
+    SetTime(Outer, 2),
+    rebar_test_utils:run_and_check(Config, [], ["compile"], {ok, [{app, Name}]}),
+    {ok, {nested_header, OuterMd5}} = beam_lib:md5(Beam),
+    ?assertNotEqual(InitialMd5, OuterMd5),
+    SetTime(Beam, 3),
+
+    ok = file:write_file(Inner, <<"-define(VERSION, 3).\n">>),
+    SetTime(Inner, 4),
+    rebar_test_utils:run_and_check(Config, [], ["compile"], {ok, [{app, Name}]}),
+    {ok, {nested_header, InnerMd5}} = beam_lib:md5(Beam),
+    ?assertNotEqual(OuterMd5, InnerMd5),
+
+    SetTime(Beam, 5),
+    {ok, #file_info{mtime = BeamTime}} = file:read_file_info(Beam),
+    rebar_test_utils:run_and_check(Config, [], ["compile"], {ok, [{app, Name}]}),
+    {ok, #file_info{mtime = BeamTime}} = file:read_file_info(Beam).
 
 recompile_extra_when_hrl_in_src_changes(Config) ->
     AppDir = ?config(apps, Config),
