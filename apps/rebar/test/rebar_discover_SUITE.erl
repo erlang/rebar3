@@ -5,7 +5,8 @@
 -include_lib("eunit/include/eunit.hrl").
 
 all() ->
-    [empty_app_src, bad_app_src, invalid_app_src, overwrite_extension].
+    [empty_app_src, bad_app_src, invalid_app_src, overwrite_extension,
+     nested_app_with_mix_exs].
      %% note: invalid .app files without a .app.src also present
      %% has rebar3 just ignoring the directory as not OTP-related.
 
@@ -111,3 +112,17 @@ overwrite_extension(Config) ->
         ),
     ?assert(lists:member(AppSrc, Conflicting)),
     ?assert(lists:member(TestAppSrc, Conflicting)).
+
+nested_app_with_mix_exs(Config) ->
+    OuterDir = ?config(apps, Config),
+    InnerDir = filename:join(OuterDir, "inner"),
+    InnerName = rebar_test_utils:create_random_name("inner"),
+    Vsn = rebar_test_utils:create_random_vsn(),
+    rebar_test_utils:create_app(InnerDir, InnerName, Vsn, [kernel, stdlib]),
+    ok = file:write_file(filename:join(InnerDir, "rebar.config"), "{deps, []}.\n"),
+    ok = file:write_file(filename:join(InnerDir, "mix.exs"), ""),
+    {ok, State} = rebar_test_utils:run_and_check(
+        [{apps, InnerDir} | Config], ["get-deps"], return
+    ),
+    ?assertEqual([list_to_binary(InnerName)],
+                 [rebar_app_info:name(App) || App <- rebar_state:project_apps(State)]).
